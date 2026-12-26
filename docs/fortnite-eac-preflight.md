@@ -91,8 +91,56 @@ Ordered by severity:
    Ours (F7A0133) is newer than the documented case; same Valve tooling.
    This is the only firmware-touching path and only a last resort.
 
-**The real brick-avoidance rule: never lose the PK private key.**
-/var/backups/sbctl + a copy on the backup microSD BEFORE enrolling.
+**The real brick-avoidance rule: never lose the PK private key, and
+never rely on keys alone — keep a PRE-SIGNED rescue USB.**
+
+Hardware recovery ladder for Jupiter (F7A0133), verified:
+
+| Level | Mechanism | Fixes locked SB? |
+|---|---|---|
+| Signed rescue USB (prepared BEFORE enrollment) | sbctl-signed boot chain on FAT media; boots under SB; runs sbctl/delete PK | ✅ primary tool |
+| `sbctl delete-keys` from any booting entry | PK cleared → Setup Mode → SB off | ✅ if something boots |
+| Insyde Crisis Mode (Vol− + … + Power, F7ARecovery.fd on FAT32 USB) | reflashes BIOS **ROM part** — official Valve mechanism (evlaV jupiter-PKGBUILD) | ⚠️ does NOT clear NVRAM → does NOT clear SB keys |
+| h2offt full-chip flash with NVRAM overwrite (platform.ini protection off) | clears everything incl. PK — confirmed on Jupiter F7A0105 | ✅ but needs a SIGNED OS booting first (exit 167 on non-Valve kernels) |
+| SPI programmer (CH341A @1.8V / modded Pi Pico, battery disconnected) | direct chip write | ✅ ultimate floor, hands-on |
+
+**If literally nothing boots and keys are lost: hardware programmer is
+the only way.** The design below makes that require three simultaneous
+failures (NVMe entries broken AND rescue USB broken AND encrypted key
+backups lost).
+
+## 4c. Rescue USB — REQUIRED before enrollment (scripts/nord-eac-rescue-usb.sh)
+
+Prepared after `sbctl create-keys`, before `enroll-keys`:
+1. Write the NØRD live ISO to the Kingston stick.
+2. Mount its writable FAT32 ESP image; sbctl-sign systemd-boot, the
+   deckify kernel and initramfs chain on it with OUR keys.
+3. Reboot, enable nothing yet — after enrollment + SB on, TEST that
+   this USB still boots. Only then consider the setup live.
+The rescue USB also carries the encrypted sbctl key backup, so it can
+clear the PK by itself (sbctl delete-keys with the keys present).
+
+## 4d. Private key storage — encrypted and redundant
+
+exFAT stores no permissions and the card travels: the sbctl backup must
+be ENCRYPTED. Plan: `tar -C /var/lib -c sbctl | age -p > sbctl-keys.tar.age`
+stored in three places: microSD backup card (in NORD-DECK-BACKUP/),
+this Mac's LUKS-encrypted home (~/nord-deck-os/secrets/ — gitignored),
+and optionally your password manager. Plaintext keys never leave the
+Deck unencrypted.
+
+## 4e. sbctl delete-keys failure scenarios (and mitigations)
+
+- PK private key missing → delete refused by design → rescue USB /
+  encrypted backup restores it. (Mitigation: 4d.)
+- Firmware refuses the authenticated variable write → retry from the
+  signed rescue USB; last resort h2offt NVRAM flash.
+- sbctl tooling broken/mismatched → the keys are plain PEM files;
+  `efi-updatevar`/`efitools` can delete PK without sbctl.
+- Partially enrolled state (db written, PK failed) → Deck stays in
+  Setup Mode → SB off → harmless, re-enroll cleanly.
+- Deleting PK while a game session depends on SB → no runtime issue;
+  SB state only matters at boot/game launch.
 
 ## 4b. Source verification (independent)
 
