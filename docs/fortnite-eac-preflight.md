@@ -191,12 +191,16 @@ systemd-boot (ours, sbctl-signed)          ← default entry: NORD DECK OS
 - Rollback = delete the EAC entry + `pacman -R` the EAC packages; SB
   off = clear PK per §4.
 
-## 7. Backup verification
+## 7. Backup verification — ✅ VERIFIED 2026-12-26
 
-**PENDING — needs the microSD physically present.** Insert the 256 GB
-card (Deck or this Mac) and I verify the manifest checksums and the
-restore script's dry-run before we touch anything. I will not proceed
-past this point without a verified backup.
+- 24/24 archives SHA-256 OK (115 GB re-read from the card, rc=0).
+- NORD-RESTORE.sh --dry-run passed: all archives map to correct
+  destinations, flatpak re-install list produced, Decky/credentials/
+  EmuDeck notes present. (State-file write errors during my run were
+  my read-only mount — cosmetic.)
+- Firmware audit: Deck ships in factory Setup Mode — NO existing
+  Microsoft/Valve keys to preserve; `sbctl enroll-keys --microsoft`
+  adds Microsoft's cleanly.
 
 ## Verdict
 
