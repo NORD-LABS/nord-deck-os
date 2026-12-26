@@ -20,3 +20,9 @@ As of the initial development build (2026-12-25):
    panel/EDID fixes; tracked on the roadmap (Phase 8).
 8. **Fortnite unplayable** — EAC Linux v2 requires Secure Boot; Deck
    firmware has none. See `docs/fortnite-report.md`.
+9. **tty1 getty inactive in the live environment** — tty2+ works; the
+   autologin getty on tty1 does not start (diagnosed 2026-12-25, journal
+   shows no entries). Under investigation; use tty2 or the Gaming Mode
+   boot entry meanwhile.
+10. **os-release branding** — the 2026-12-25 ISO identifies as "Omarchy"
+    in `/etc/issue`; fixed in `customize_airootfs.sh` for the next build.
