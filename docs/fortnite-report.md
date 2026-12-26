@@ -1,6 +1,18 @@
 # Fortnite compatibility report — NØRD DECK OS on Steam Deck LCD
 
-> **UPDATE 2026-12-26 — Verdict revised: CONDITIONAL GO.**
+> **FINAL PHYSICAL TEST RESULT (2026-12-26) — BLOCKED BY STOCK BIOS IOMMU (EAC code `206`).**
+>
+> **NØRD SECURE BOOT** was physically activated and validated on a real **Steam Deck LCD (Jupiter, stock BIOS `F7A0133`)** with `linux-cachyos-eac 7.3.9-1`, `systemd-boot-cachyos-signed`, `cachyos-eac-signing-key`, `proton-cachyos-slr`, and Heroic Games Launcher (`v2.22.4`):
+> - **19/20 official `eac-status` checks PASSED**, including `[ OK ] Secure Boot is enabled`, `[ OK ] TPM 2.0 found`, `[ OK ] SHA-256 PCR bank is active`, `[ OK ] CachyOS EAC CA is enrolled`, `[ OK ] Lockdown is in integrity mode`, `[ OK ] BPF LSM is active`, `[ OK ] kexec is disabled`, and **`[ OK ] Boot was verified by CachyOS EAC CA` (PCR 7)**.
+> - Official **EAC Linux v2 service (`easyanticheat_eos` v0.1.7)** installed cleanly (`Operation succeeded`) and **EAC Bootstrapper v2.0.0** downloaded the `prod-fn` Linux module (`HTTP 200`).
+> - Launch then exited cleanly (no ban) with **EAC error code `206`**:
+>   > `Launcher finished with: 206, 'This game requires an IOMMU. Enable VT-d or IOMMU in your firmware settings.'`
+> - **Root cause verified on hardware:** stock Valve BIOS `F7A0133` does not expose an ACPI `IVRS` table (`IOMMU_GROUPS=0`), and EAC Linux v2 enforces hardware IOMMU on `prod-fn` as of 2026-12-26. Because NØRD DECK OS never modifies stock firmware or bypasses anti-cheat, **Fortnite remains blocked on stock `F7A0133` firmware** until Valve exposes IOMMU (AMD-Vi) or Epic exempts Steam Deck hardware.
+> - **All other NØRD SECURE BOOT capabilities succeeded:** Secure Boot ON works cleanly on Jupiter `F7A0133` with signed `linux-cachyos-deckify` (default), Gaming Mode, Decky Loader `v4.0.0`, and pre-signed rescue USB booting under Secure Boot ON.
+
+---
+
+> **Earlier revision (2026-12-26, pre-activation) — kept for historical record:**
 > A verified community proof-of-concept now exists for this exact
 > hardware (Steam Deck LCD "Jupiter", EndeavourOS + linux-cachyos-eac +
 > sbctl, Secure Boot enabled, steady 60 FPS — r/SteamDeck 1ybb56h), and

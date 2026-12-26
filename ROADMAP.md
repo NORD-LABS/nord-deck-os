@@ -37,7 +37,7 @@ Status legend: ✅ done · 🔄 in progress · 📋 planned
 - [x] Recovery menu + docs
 - [x] End-to-end physical install validated on Steam Deck LCD NVMe
 - [x] **NØRD SECURE BOOT** (optional): Secure Boot ON validated on Jupiter `F7A0133` with signed `deckify` default entry + pre-signed rescue USB booting under Secure Boot ON + 4/4 CI (QEMU OVMF + `swtpm` + `age` AEAD)
-- [ ] Physical validation of `linux-cachyos-eac` under Secure Boot ON + `eac-status` + live Fortnite test
+- [x] Physical validation of `linux-cachyos-eac` under Secure Boot ON (`19/20` `[ OK ]` on official `eac-status`, PCR 7 verified by `CachyOS EAC CA`) + live Fortnite test documented (blocked at launch by EAC code `206`: stock BIOS `F7A0133` lacks ACPI `IVRS`/IOMMU)
 
 ## Phase 7 — Performance optimization 📋
 - [ ] Shader compilation and frame pacing review

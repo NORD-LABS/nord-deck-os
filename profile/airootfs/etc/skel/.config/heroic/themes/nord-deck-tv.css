@@ -1,0 +1,204 @@
+/* ==========================================================================
+   NØRD DECK OS — Heroic Games Launcher Custom Theme (Handheld + TV 10-ft UI)
+   ==========================================================================
+   Adaptive layout for:
+     - Steam Deck LCD portable screen (1280x800, <= 1366px): compact, touch-friendly
+     - Docked TV / external monitor (>= 1600px): 10-foot UI, high legibility
+   Palette matches NØRD DECK OS dark navy identity (#07101E / #0D1B2E / #2E7CFF).
+   ========================================================================== */
+
+:root,
+body,
+body.nord-deck-tv {
+  --background: #07101e !important;
+  --background-darker: #050b15 !important;
+  --background-lighter: #0d1b2e !important;
+  --body-background: #07101e !important;
+  --navbar-background: #0a1628 !important;
+  --navbar-active-background: #132640 !important;
+  --navbar-accent: #2e7cff !important;
+  --input-background: #0d1b2e !important;
+  --modal-background: #0a1628 !important;
+  --modal-border: #1e375a !important;
+  --accent: #2e7cff !important;
+  --accent-overlay: #5294ff !important;
+  --primary: #2e7cff !important;
+  --secondary: #1b3354 !important;
+  --success: #22c55e !important;
+  --danger: #ef4444 !important;
+  --text-default: #f2f6fc !important;
+  --text-secondary: #8fa3c4 !important;
+  --text-hover: #ffffff !important;
+  --divider: rgba(143, 163, 196, 0.16) !important;
+  --icon-disabled: #556b8a !important;
+  --gamepad-focus-ring: 0 0 0 3px #2e7cff, 0 0 20px rgba(46, 124, 255, 0.45);
+}
+
+/* Smooth typography & crisp rendering */
+html,
+body {
+  background: var(--background) !important;
+  color: var(--text-default) !important;
+  font-family: "Inter", "Cantarell", "Noto Sans", system-ui, -apple-system, sans-serif !important;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden !important;
+}
+
+/* Strong, unmistakable controller focus ring (vital for TV + Deck Gaming Mode) */
+*:focus,
+*:focus-visible,
+button:focus,
+a:focus,
+.gameCard:focus,
+.gameCard:focus-within,
+.gameListItem:focus,
+.gameListItem:focus-within,
+.Sidebar__item:focus {
+  outline: none !important;
+  box-shadow: var(--gamepad-focus-ring) !important;
+  border-color: #2e7cff !important;
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              box-shadow 160ms ease,
+              background-color 160ms ease !important;
+}
+
+/* Game cards: refined glass/navy borders + gentle focus zoom */
+.gameCard,
+.gameListItem {
+  background: var(--background-lighter) !important;
+  border: 1px solid rgba(143, 163, 196, 0.14) !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+}
+
+.gameCard:hover,
+.gameCard:focus,
+.gameCard:focus-within {
+  transform: scale(1.035) !important;
+  z-index: 5 !important;
+}
+
+/* Buttons: clear hit targets for controller & touch */
+button,
+.button {
+  border-radius: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em !important;
+}
+
+.button.is-primary,
+.button.is-success,
+button.playButton {
+  background: linear-gradient(135deg, #2e7cff 0%, #1d5fd6 100%) !important;
+  color: #ffffff !important;
+  border: none !important;
+}
+
+/* Subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(143, 163, 196, 0.25);
+  border-radius: 999px;
+}
+
+/* ==========================================================================
+   HANDHELD MODE — Steam Deck LCD (1280x800, undocked)
+   ========================================================================== */
+@media (max-width: 1366px) {
+  html {
+    font-size: 14px !important;
+  }
+
+  .Sidebar {
+    width: 196px !important;
+    min-width: 196px !important;
+    padding: 8px 6px !important;
+  }
+
+  .Sidebar__item {
+    min-height: 40px !important;
+    padding: 8px 10px !important;
+    font-size: 0.95rem !important;
+    border-radius: 10px !important;
+  }
+
+  .gameList,
+  .gameListGrid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)) !important;
+    gap: 12px !important;
+    padding: 12px !important;
+  }
+
+  button,
+  .button {
+    min-height: 38px !important;
+    padding: 6px 14px !important;
+  }
+
+  .GamePage .gameInfo,
+  .Settings .settingsWrapper {
+    padding: 14px !important;
+  }
+}
+
+/* ==========================================================================
+   DOCKED TV MODE — 1080p / 1440p / 4K (10-foot living-room legibility)
+   ========================================================================== */
+@media (min-width: 1600px) {
+  html {
+    font-size: 18px !important;
+  }
+
+  .Sidebar {
+    width: 280px !important;
+    min-width: 280px !important;
+    padding: 16px 12px !important;
+  }
+
+  .Sidebar__item {
+    min-height: 52px !important;
+    padding: 12px 16px !important;
+    font-size: 1.05rem !important;
+    border-radius: 12px !important;
+  }
+
+  .gameList,
+  .gameListGrid {
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)) !important;
+    gap: 22px !important;
+    padding: 24px !important;
+  }
+
+  .gameCard .gameTitle {
+    font-size: 1.05rem !important;
+    font-weight: 600 !important;
+    padding: 8px 10px !important;
+  }
+
+  button,
+  .button {
+    min-height: 48px !important;
+    padding: 10px 22px !important;
+    font-size: 1rem !important;
+  }
+
+  .GamePage .title,
+  h1,
+  h2 {
+    font-size: 1.75rem !important;
+    letter-spacing: -0.01em !important;
+  }
+
+  *:focus,
+  *:focus-visible,
+  .gameCard:focus,
+  .gameCard:focus-within {
+    box-shadow: 0 0 0 4px #2e7cff, 0 0 28px rgba(46, 124, 255, 0.55) !important;
+  }
+}

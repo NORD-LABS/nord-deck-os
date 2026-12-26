@@ -11,7 +11,9 @@ versioning follows [Semantic Versioning](https://semver.org/).
   - Dual-boot setup script (`scripts/nord-eac-setup.sh`), one-shot EAC boot helper (`scripts/nord-eac-boot.sh`), rollback script (`scripts/nord-eac-rollback.sh`), post-upgrade pacman signature guard (`scripts/nord-eac-verify-signatures.sh` / `zzz-nord-eac-guard.hook`), and pre-signed rescue USB builder (`scripts/nord-eac-rescue-usb.sh`).
   - Authenticated encryption (AEAD via `age` ChaCha20-Poly1305 + scrypt, with `gpg` AES-256 OCB fallback) for local Secure Boot key backups.
   - Automated CI suites: `EAC AEAD crypto & signature guard` and 6-phase `EAC QEMU OVMF Secure Boot + swtpm` (4/4 GitHub Actions jobs passing).
-  - Physical validation on Steam Deck LCD (Jupiter, BIOS `F7A0133`): Secure Boot active (`enabled (user)`), signed `linux-cachyos-deckify` default boot, Gaming Mode, Decky Loader `v4.0.0`, and pre-signed rescue USB booting under Secure Boot ON. *(CachyOS EAC kernel under Secure Boot ON, `eac-status`, and live Fortnite attestation test pending.)*
+  - Physical validation on Steam Deck LCD (Jupiter, BIOS `F7A0133`): Secure Boot active (`enabled (user)`), signed `linux-cachyos-deckify` default boot, Gaming Mode, Decky Loader `v4.0.0`, pre-signed rescue USB booting under Secure Boot ON, and `7.3.9-1-cachyos-eac` achieving **19/20 `[ OK ]`** on official `eac-status` (including `Boot was verified by CachyOS EAC CA` in PCR 7).
+  - Live Fortnite EAC Linux v2 test result (2026-12-26): EAC service (`v0.1.7`) installed cleanly and bootstrapper (`v2.0.0`) passed boot/Secure Boot checks, then exited cleanly with **code `206`** (`This game requires an IOMMU`) because stock BIOS `F7A0133` does not expose ACPI `IVRS` (`IOMMU_GROUPS=0`). Documented honestly in `docs/fortnite-report.md` with zero anti-cheat bypass.
+- Added adaptive NØRD Custom CSS for Heroic Games Launcher (`nord-deck-tv.css`) supporting both Steam Deck handheld (1280×800) and docked TV (10-foot UI).
 - Switched ISO & installed kernel to `linux-cachyos-deckify` (native Valve EC/fan/panel patches).
 - Staged optional NØRD SECURE BOOT helper scripts into `/usr/share/nord/secure-boot/` in the ISO profile.
 
