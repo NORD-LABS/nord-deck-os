@@ -54,8 +54,25 @@ Vérification `nord-eac-verify-signatures` (installé dans `/usr/local/bin/` + `
 | Hyprland (Desktop Mode) | Config `/home/deck/.config/hypr/*.lua` + `nord-desktop.desktop` + `/usr/bin/Hyprland` intacts ✅ | Config + session intacts ✅ |
 | Decky Loader | — | Réinstallé depuis source officielle SteamDeckHomebrew (**`v4.0.0`**), `plugin_loader.service` = `active` ✅ |
 
-## 5. Restant avant tout enrôlement Secure Boot
+## 5. Sauvegardes AEAD `age` & clé USB de secours signée (préparée et vérifiée 2026-12-26)
 
-1. Sauvegarde chiffrée AEAD (`age -p`) de `/var/lib/sbctl` (avec ta passphrase choisie) copiée en 3 endroits (clé USB de secours, microSD, `~/nord-deck-os/secrets/`).
-2. Préparation et test physique de la clé USB de secours signée après ta confirmation explicite du périphérique cible (`/dev/sdX`).
-3. **STOP** jusqu'à ton GO explicite pour l'enrôlement des clés (`sudo sbctl enroll-keys --microsoft --custom`).
+- **Copie ISO originale conservée et vérifiée :** `out/nord-deck-os-2026.12.26-x86_64.iso` (SHA-256 `b0ae0ec44234aeb9f1d508c3a6def55c7e9d00d79249072838502d3fc6e35449` : OK).
+- **Sauvegarde AEAD `age` (`ChaCha20-Poly1305` + `scrypt`) de `/var/lib/sbctl` :**
+  - Chiffrée et vérifiée bit-à-bit sur le Deck sans qu'aucune clé privée en clair ne quitte le Deck (SHA-256 de l'archive chiffrée : `fcc401587c29e9c3852aa775c56392c3b9e2a1a16e90878ae8516471cdc853ea`, 31 K).
+  - Stockée en **4 copies indépendantes** :
+    1. Deck : `/var/backups/sbctl-keys.tar.age` (`0600`)
+    2. Mac (repo, gitignored) : `~/nord-deck-os/secrets/sbctl-keys.tar.age` (`0600`)
+    3. Mac (copie indépendante) : `~/Documents/NORD-DECK-KEYS-BACKUP/sbctl-keys.tar.age` (`0600`)
+    4. Clé USB de secours (partition ESP) : `/sbctl-keys.tar.age`
+- **Clé USB de secours signée (`Kingston DataTraveler 3.0`, 28,9 Gio, série `E0D55EA574BB1711293B0E2D`) :**
+  - Écrite via chemin stable `/dev/disk/by-id/usb-Kingston_DataTraveler_3.0_E0D55EA574BB1711293B0E2D-0:0`.
+  - **6 binaires PE/COFF signés et vérifiés (`sbverify`)** avec la clé locale `sbctl` du Deck (sans `-s`) : `BOOTx64.EFI`, `BOOTIA32.EFI`, `shellx64.efi`, `memtest86ia32.efi`, `memtest86x64.efi`, `vmlinuz-linux-cachyos-deckify`.
+  - Outils autonomes embarqués sur l'ESP : `sbctl-keys.tar.age` (31 K), `sbctl.zst` (3,2 M), `age.zst` (1,7 M), `RESCUE-CLEAR-PK.sh` (1,3 K).
+  - **Vérification SHA-256 bit-à-bit post-écriture :**
+    - Partition ESP signée (`-part2`) : `276ec480505cb7cea37ec098057973db4c98047dbb2fce16d1c34a39960028ef` — **MATCH EXACT** ✅
+    - Partition ISO (`-part1`) : `269efbea225902e4ea850c8fd9deb8a1d768ba71f8ee9283c80c6a999c4d3b4a` — **MATCH EXACT** ✅
+
+## 6. Restant avant tout enrôlement Secure Boot
+
+1. Test physique de démarrage de la clé USB sur le Steam Deck (Secure Boot OFF) + test du déchiffrement hors-ligne de `sbctl-keys.tar.age` depuis le live (sans toucher aux variables UEFI).
+2. **STOP** jusqu'à ton GO explicite pour l'enrôlement des clés (`sudo sbctl enroll-keys --microsoft --custom`).
