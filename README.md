@@ -24,7 +24,7 @@
   <a href="#-two-personalities-one-machine">Dual Mode</a> ·
   <a href="#-architecture">Architecture</a> ·
   <a href="#-hardware-compatibility">Hardware</a> ·
-  <a href="#-build--install">Build &amp; Install</a> ·
+  <a href="#-download-build--install"><strong>Download &amp; Install</strong></a> ·
   <a href="#-roadmap">Roadmap</a> ·
   <a href="#-built-with-ai--transparency">Built with AI</a> ·
   <a href="docs/getting-started.md">Docs</a>
@@ -165,7 +165,7 @@ Full architectural breakdown and package list live in [docs/architecture.md](doc
 | **Installer** | ✅ | Validated end-to-end on hardware (offline cache + `ERASE-INTERNAL` guard) |
 | **Decky Loader** | 🔄 | First-boot installer integrated; individual plugins unaudited on hardware |
 | **Fortnite / EAC v2** | 🧪 | Conditional reversible dual-boot path documented; awaiting owner approval |
-| **Public Release ISO** | 🔄 | Repository public; first GitHub Release ISO after OLED & signing work |
+| **Public Release ISO** | 🧪 | Alpha ISO live via direct mirror ([`deck.iso-nord.ca`](https://deck.iso-nord.ca/)); signed `v1.0.0` release after OLED &amp; GPG signing |
 
 ---
 
@@ -181,9 +181,27 @@ Nothing is claimed working until verified on physical hardware. See the full fea
 
 ---
 
-## 🚀 Build & Install
+## 🚀 Download, Build & Install
 
-Prebuilt ISOs (`NORD-DECK-OS-x86_64.iso` + `SHA256SUMS`) will be published to **GitHub Releases** once hardware validation and package signing are complete. Until then, build directly from source on any Arch Linux host (`archiso`, ~15 GB free space, network):
+### Direct ISO Download (Alpha · Steam Deck LCD)
+
+| File | Size | SHA-256 |
+| :--- | :---: | :--- |
+| [**`nord-deck-os-2026.12.26-x86_64.iso`**](https://deck.iso-nord.ca/nord-deck-os-2026.12.26-x86_64.iso) | `5.25 GiB` | [`SHA256SUMS`](https://deck.iso-nord.ca/SHA256SUMS) (`b0ae0ec4…35449`) |
+
+Verify integrity after downloading:
+
+```sh
+curl -LO https://deck.iso-nord.ca/SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+> [!NOTE]
+> Hosted on our self-hosted NØRD mirror ([`deck.iso-nord.ca`](https://deck.iso-nord.ca/)) because the full offline-capable ISO exceeds GitHub Releases' 2 GiB per-file limit. This is an **alpha** image — review [Security Model](docs/security-model.md) and [Known Issues](docs/known-issues.md) before flashing.
+
+### Build from Source
+
+You can also build the exact same ISO locally on any Arch Linux host (`archiso`, ~15 GB free space, network):
 
 ```sh
 git clone https://github.com/NORD-LABS/nord-deck-os.git
