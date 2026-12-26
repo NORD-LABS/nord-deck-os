@@ -39,13 +39,37 @@ echo "Building NØRD DECK OS — logging to ${LOG}"
 echo "Started: $(date -Is)" | tee "${LOG}"
 
 # pacstrap verifies packages before customization. Keep trust local to this build.
-sudo bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" <<'BUILD' 2>&1 | tee -a "${LOG}"
+sudo bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" "${REPO_DIR}" <<'BUILD' 2>&1 | tee -a "${LOG}"
 tmp=$(mktemp -d /tmp/nord-archiso.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
+
+# Stage an offline package cache for nord-install: resolve the full
+# dependency closure against the profile's repos and hardlink matching
+# packages from the host pacman cache into the image.
+CACHE_SRC=/var/cache/pacman/pkg
+CACHE_DST="$3/airootfs/opt/pkg-cache"
+if [[ -d "${CACHE_SRC}" ]]; then
+  echo "Staging offline package cache…"
+  mkdir -p "${CACHE_DST}"
+  mapfile -t PKGLIST < <(grep -vE '^\s*(#|$)' "$3/packages.x86_64")
+  pacman -Sy --dbpath "$tmp/pacdb" --config "$3/pacman.conf" --noconfirm >/dev/null 2>&1 || true
+  staged=0
+  while IFS= read -r nv; do
+    [[ -n "${nv}" ]] || continue
+    f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1)"
+    if [[ -n "${f}" ]]; then
+      ln -f "${f}" "${CACHE_DST}/" 2>/dev/null || cp -n "${f}" "${CACHE_DST}/"
+      staged=$((staged + 1))
+    fi
+  done < <(pacman -Sp --dbpath "$tmp/pacdb" --config "$3/pacman.conf" \
+             --print-format '%n-%v' "${PKGLIST[@]}" 2>/dev/null | sort -u)
+  echo "Staged ${staged} packages into the offline cache"
+fi
+
 keys="$tmp/gnupg"
 pacman-key --gpgdir "$keys" --init
 pacman-key --gpgdir "$keys" --populate archlinux omarchy
-sed "/^\[options\]$/a GPGDir = $keys" "$3/pacman.conf" > "$tmp/pacman.conf"
+sed "/^\\[options\\]$/a GPGDir = $keys" "$3/pacman.conf" > "$tmp/pacman.conf"
 mkarchiso -v -C "$tmp/pacman.conf" -w "$1" -o "$2" "$3"
 BUILD
 

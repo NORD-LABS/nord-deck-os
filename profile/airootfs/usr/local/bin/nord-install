@@ -2,8 +2,9 @@
 # NØRD DECK OS — guided installer
 #
 # Safety model:
-#  - NEVER touches the internal NVMe unless the user explicitly picks it.
-#  - Default target is the microSD card, so SteamOS stays intact.
+#  - microSD targets are HARD-BLOCKED (reserved for backups).
+#  - The internal NVMe is only touched after an explicit typed
+#    ERASE-INTERNAL confirmation (it holds SteamOS).
 #  - Every destructive step requires typing an explicit confirmation.
 set -euo pipefail
 
@@ -99,10 +100,10 @@ printf 'ESP_PATH=/boot\n' > /mnt/etc/default/limine
 # (the live ISO moved them aside to build its own archiso initramfs).
 mkdir -p /mnt/etc/mkinitcpio.conf.d
 cp -a /var/backups/omarchy-mkinitcpio.conf.d/. /mnt/etc/mkinitcpio.conf.d/ 2>/dev/null || true
-if ls /var/cache/pacman/pkg/*.pkg.tar.* >/dev/null 2>&1; then
+if ls /opt/pkg-cache/*.pkg.tar.* >/dev/null 2>&1; then
   green "Offline mode: using the package cache shipped on this ISO."
   mkdir -p /mnt/var/cache/pacman/pkg
-  cp -n /var/cache/pacman/pkg/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
+  cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
   pacstrap -K -C /etc/pacman.conf /mnt \
     base linux linux-firmware amd-ucode
 else
@@ -168,8 +169,6 @@ done
 chmod 0755 /mnt/usr/local/bin/nord-*
 
 arch-chroot /mnt bash -e <<'CHROOT'
-# Point the local package repo at the copy shipped with the install
-sed -i 's|^Server = file:///home/theodorebeaupre/nord-deck-os/local-repo|Server = file:///opt/nord-local-repo|' /etc/pacman.conf
 # Installed systems boot to graphical.target (greetd display manager);
 # the live ISO boots multi-user.target.
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
@@ -188,7 +187,11 @@ CHROOT
 
 echo
 bold "Set a password for the 'deck' user:"
-while ! arch-chroot /mnt passwd deck; do :; done
+tries=0
+until arch-chroot /mnt passwd deck; do
+  tries=$((tries + 1))
+  (( tries < 5 )) || die "could not set the deck password after 5 attempts"
+done
 
 # --- 6. Bootloader ------------------------------------------------------
 bold "Installing systemd-boot…"

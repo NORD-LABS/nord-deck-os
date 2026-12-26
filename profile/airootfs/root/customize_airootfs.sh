@@ -59,8 +59,11 @@ for hook in omarchy-splash-hold.service omarchy-shutdown-splash.service; do
 done
 
 # 6. The build-time GPGDir (temporary keyring used to verify packages)
-#    must not leak into the target system's pacman.conf.
+#    must not leak into the target system's pacman.conf. Same for the
+#    build-host path of the local repo: point it at the copy staged in
+#    the image instead.
 sed -i '/^GPGDir = /d' /etc/pacman.conf
+sed -i 's|file:///home/theodorebeaupre/nord-deck-os/local-repo|file:///opt/nord-local-repo|' /etc/pacman.conf
 
 echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 
