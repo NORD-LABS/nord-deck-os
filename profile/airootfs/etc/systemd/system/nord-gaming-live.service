@@ -1,8 +1,10 @@
 [Unit]
 Description=NORD Gaming Mode live environment test
 ConditionKernelCommandLine=nord.gaming=1
-After=systemd-user-sessions.service plymouth-quit-wait.service
-Conflicts=getty@tty1.service
+After=systemd-user-sessions.service
+# NOTE: never declare Conflicts=getty@tty1.service here — a conflicting
+# unit in the same transaction silently drops the getty's start job even
+# when this unit is skipped by its condition (learned the hard way).
 
 [Service]
 Type=oneshot
