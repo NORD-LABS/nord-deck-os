@@ -10,6 +10,7 @@ if [[ -z "${BAK_DIR}" ]]; then
 fi
 [[ -n "${BAK_DIR}" && -d "${BAK_DIR}" ]] || { echo "ERROR: no pre-pistachio backup found" >&2; exit 1; }
 
+rm -f /etc/mkinitcpio.conf.d/99-nord-plymouth.conf
 if [[ -f "${BAK_DIR}/plymouthd.conf" ]]; then
   cp -a "${BAK_DIR}/plymouthd.conf" /etc/plymouth/plymouthd.conf
   echo "Restored /etc/plymouth/plymouthd.conf from ${BAK_DIR}"

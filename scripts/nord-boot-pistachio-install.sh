@@ -46,6 +46,7 @@ for img in wordmark.png subtitle.png track.png pill.png omarchy-logo.png; do
 done
 
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/plymouth/plymouthd.conf" /etc/plymouth/plymouthd.conf
+install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/mkinitcpio.conf.d/99-nord-plymouth.conf" /etc/mkinitcpio.conf.d/99-nord-plymouth.conf
 
 # Regenerate initramfs images (separate .img files; does NOT alter PE-signed vmlinuz kernels)
 for preset in linux-cachyos-deckify linux-cachyos-eac; do
