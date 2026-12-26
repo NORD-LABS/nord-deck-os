@@ -74,9 +74,19 @@ Inspection hors-ligne dans `/tmp` de l'archive officielle communautaire `stanto.
 
 ---
 
-## 5. Verdict Final Gate : **CONDITIONAL GO (SREP sans flash uniquement) / NO-GO pour tout flash BIOS**
+## 5. Résultat empirique du test SREP one-shot sur `F7A0133` (2026-12-26) — ARRÊT PROPRE
 
-- **NO-GO** pour tout flash de BIOS modifié (`h2offt` / `.fd` custom) : risque de brick sans programmeur SPI 1,8 V confirmé.
-- **CONDITIONAL GO** pour **SREP en RAM uniquement (`RUNTIME-PATCHER.efi` + `SREP_Config.cfg` minimal, zéro flash SPI)** afin d'activer le contrôleur IOMMU matériel natif dans `AMD CBS → NBIO Common Options → IOMMU = Enabled`.
+Test one-shot exécuté sans flash BIOS ni modification NVRAM (`/boot/EFI/srep/RUNTIME-PATCHER.efi` signé `sbctl` sans `-s` + `/boot/SREP_Config.cfg` minimal). Le fichier `/boot/SREP.log` a enregistré deux blocages nets :
 
-**Arrêt maintenu ici — en attente de ton autorisation explicite + accord parental + présence physique devant le Steam Deck pour lancer l'étape 1 (préparation SREP sur `/boot`).**
+1. **`No Patter Found`** lors du patch en RAM de `H2OFormBrowserDxe` (`Image Size 30760`) : les motifs hexadécimaux de `toolkittounlock-stanto.zip` (daté `2024-05-19`) ne correspondent pas à `H2OFormBrowserDxe` dans `F7A0133` (`08/05/2024`).
+2. **`Loaded Image Security Violation`** lors de `Op LoadFromFV` sur `SetupUtility`, `AmdPbsSetupDxe` et `CbsSetupDxeFF3` : sous **Secure Boot ON**, InsydeH2O rejette le chargement dynamique via `LoadImage()` des modules internes non présents dans `db`.
+
+Conformément à la condition d'arrêt du Gate :
+- **Aucune variable NVRAM modifiée, aucun flash SPI effectué.**
+- Tous les fichiers temporaires SREP ont été immédiatement supprimés de `/boot`.
+- Le Steam Deck est revenu normalement sur **`7.3.9-1-cachyos-deckify`**, **`Secure Boot: Enabled`**, `nord-eac-verify-signatures` **5/5 OK**, Gaming Mode et Decky Loader `v4.0.0` intacts.
+
+### Verdict final NØRD IOMMU : **NO-GO sur stock `F7A0133` sans flash SPI**
+- SREP (`toolkittounlock-stanto.zip`) ne débloque pas AMD CBS sur `F7A0133` sous Secure Boot ON (`No Patter Found` + `Security Violation`).
+- Tout flash ROM BIOS modifié reste **NO-GO** (risque de brick sans programmeur SPI 1,8 V confirmé).
+- **Fortnite (EAC Linux v2)** reste donc bloqué par le code officiel **`206` (`This game requires an IOMMU`)** sur le firmware stock `F7A0133` jusqu'à ce que Valve expose AMD-Vi/IOMMU dans un futur BIOS officiel ou qu'Epic accorde une exception réelle côté serveur pour Steam Deck.
