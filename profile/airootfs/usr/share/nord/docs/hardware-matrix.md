@@ -1,8 +1,13 @@
 # Hardware compatibility matrix — NØRD DECK OS on Steam Deck LCD (Aerith)
 
-Status legend: ✅ integrated, expected working · ⚠️ works with caveats ·
-❌ known not working · 🧪 MUST be validated on physical hardware (VM cannot
-test it).
+Status legend: ✅ integrated, expected working · ✅✅ validated (VM or
+hardware, date noted) · ⚠️ works with caveats · ❌ known not working ·
+🧪 MUST be validated on physical hardware (VM cannot test it).
+
+**Validation so far (2026-12-26):** live environment boots to a root
+shell in QEMU (tty1 autologin, MOTD, multi-user target) and reaches
+multi-user target on real Deck hardware; `jupiter-fan-control` starts on
+hardware. Everything else is pending the physical checklist below.
 
 | Feature | Implementation | Status |
 |---|---|---|

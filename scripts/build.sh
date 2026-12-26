@@ -43,6 +43,10 @@ sudo bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" "${REPO_DIR}" <<'B
 tmp=$(mktemp -d /tmp/nord-archiso.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 
+keys="$tmp/gnupg"
+pacman-key --gpgdir "$keys" --init
+pacman-key --gpgdir "$keys" --populate archlinux omarchy
+
 # Stage an offline package cache for nord-install: resolve the full
 # dependency closure against the profile's repos and hardlink matching
 # packages from the host pacman cache into the image.
@@ -52,23 +56,21 @@ if [[ -d "${CACHE_SRC}" ]]; then
   echo "Staging offline package cache…"
   mkdir -p "${CACHE_DST}"
   mapfile -t PKGLIST < <(grep -vE '^\s*(#|$)' "$3/packages.x86_64")
-  pacman -Sy --dbpath "$tmp/pacdb" --config "$3/pacman.conf" --noconfirm >/dev/null 2>&1 || true
+  pacman -Sy --dbpath "$tmp/pacdb" --noconfirm >/dev/null 2>&1 || true
   staged=0
-  while IFS= read -r nv; do
-    [[ -n "${nv}" ]] || continue
-    f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1)"
-    if [[ -n "${f}" ]]; then
-      ln -f "${f}" "${CACHE_DST}/" 2>/dev/null || cp -n "${f}" "${CACHE_DST}/"
-      staged=$((staged + 1))
-    fi
-  done < <(pacman -Sp --dbpath "$tmp/pacdb" --config "$3/pacman.conf" \
-             --print-format '%n-%v' "${PKGLIST[@]}" 2>/dev/null | sort -u)
+  for p in "${PKGLIST[@]}"; do
+    while IFS= read -r nv; do
+      [[ -n "${nv}" ]] || continue
+      f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1)"
+      if [[ -n "${f}" ]]; then
+        ln -f "${f}" "${CACHE_DST}/" 2>/dev/null || cp -n "${f}" "${CACHE_DST}/"
+        staged=$((staged + 1))
+      fi
+    done < <(pacman -Sp --dbpath "$tmp/pacdb" \
+               --print-format '%n-%v' "$p" 2>/dev/null)
+  done
   echo "Staged ${staged} packages into the offline cache"
 fi
-
-keys="$tmp/gnupg"
-pacman-key --gpgdir "$keys" --init
-pacman-key --gpgdir "$keys" --populate archlinux omarchy
 sed "/^\\[options\\]$/a GPGDir = $keys" "$3/pacman.conf" > "$tmp/pacman.conf"
 mkarchiso -v -C "$tmp/pacman.conf" -w "$1" -o "$2" "$3"
 BUILD
