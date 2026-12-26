@@ -57,22 +57,63 @@ Remaining:
   private key → needs the reflash recovery. Mitigation: back up
   /var/lib/sbctl to the microSD before enrolling.
 
+## 3b. Secure Boot is firmware-global — why the deckify entry keeps booting
+
+SB rejects unsigned binaries firmware-wide, so after activation EVERY
+boot path must verify against db. The plan signs the normal chain with
+the sbctl keys (enrolled in db): firmware → our systemd-boot (sbctl
+signature) → deckify kernel (sbctl signature). It boots exactly as
+before. Epic's FAQ explicitly allows custom db keys for non-EAC boot
+entries; the well-known-key rule applies only to the boot session where
+a protected game runs (the EAC entry's chain is 100% CachyOS-signed),
+plus the rule that all enrolled MOKs be well-known — we enroll into db,
+not MOK, so this is satisfied.
+
 ## 4. Recovery procedure if Secure Boot fails
 
 Ordered by severity:
 
-1. **Normal rollback** (system boots): `sudo sbctl delete-keys` /
-   clear PK → firmware re-enters Setup Mode → SB off → everything boots
-   unsigned again.
-2. **Live USB rollback** (entry won't boot): boot our NØRD USB
-   (SB blocks it only while SB is on — to boot it, first clear PK from
-   a working entry; if NO entry boots, use the boot menu Vol-Down+Power,
-   which still opens, and select a signed entry), chroot, delete PK
-   using the backed-up /var/lib/sbctl keys.
-3. **Deep recovery** (PK private key lost): BIOS reflash with NVRAM
-   clear per the documented Jupiter procedure. Brings the Deck back to
-   factory Setup Mode. This is the only step that touches firmware
-   flashing, and only as a last resort.
+1. **Normal rollback** (system boots): `sudo sbctl delete-keys` clears
+   the PK → firmware re-enters Setup Mode → SB off → everything boots
+   unsigned again. (The DeckSecureBoot project runs this enable/disable
+   cycle routinely on LCD and OLED; its ISO exists precisely to make
+   this safe.)
+2. **Live USB rollback** (an entry won't boot): SB blocks unsigned
+   media, so FIRST clear the PK from a working signed entry, then boot
+   the USB. If sbctl itself is broken: chroot from any booted entry,
+   delete the PK efivar using the backed-up /var/lib/sbctl keys.
+3. **Deep recovery** (PK private key lost AND nothing signed boots):
+   Insyde h2offt full-chip reflash (NVRAM overwrite), confirmed working
+   on Jupiter LCD (F7A0105→F7A0121, Sept 2026, Steam Community guide).
+   Caveats: h2offt needs Valve's neptune-kernel driver (fails with
+   exit 167 on other kernels) and therefore requires SOMETHING signed
+   to still boot — which is exactly what the key backup prevents.
+   Ours (F7A0133) is newer than the documented case; same Valve tooling.
+   This is the only firmware-touching path and only a last resort.
+
+**The real brick-avoidance rule: never lose the PK private key.**
+/var/backups/sbctl + a copy on the backup microSD BEFORE enrolling.
+
+## 4b. Source verification (independent)
+
+- Epic (official, onlineservices.epicgames.com, updated 2026-12-02):
+  the 8 requirements, "no ban on failed check", separate-boot-entry
+  blessing, "Steam Deck does not support the required features… talking
+  with Valve" — extracted in full. ✅
+- CachyOS (wiki.cachyos.org, updated 2026-12-24): full sbctl + EAC
+  setup flow; "do not re-sign the EAC kernel/loader or EAC stops
+  accepting them" — proves CachyOS's key is on Epic's well-known list.
+  Repo contents verified directly (linux-cachyos-eac 7.3.9-1,
+  systemd-boot-cachyos-signed 263_1-1, cachyos-eac-signing-key 1-2,
+  cachyos-eac-grub-hook). ✅
+- Reddit (both posts): direct fetch blocked (403 from fetchers), but
+  content verified through the search index — including the author's
+  sbctl status output (Setup Mode disabled, SB enabled, vendor keys
+  "microsoft custom") and the 60 FPS report on Jupiter. ⚠️ Treat the
+  Reddit claims as corroborated-by-index, not re-verified in full.
+- Recovery guide (Steam Community, Sept 2026): self-reported confirmed
+  on Jupiter; mechanism (h2offt/platform.ini) matches Valve's known
+  jupiter-hw-support packaging. ⚠️ Single-source.
 
 ## 5. Epic key/kernel recognition
 
