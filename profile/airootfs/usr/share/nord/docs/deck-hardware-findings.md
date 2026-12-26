@@ -26,18 +26,23 @@ skipped by its condition). Fixed in commit 2833274.
 Plymouth masking (f9ada7e) and `Type=simple` on the live getty
 (e3c2913) were earlier mitigations, kept as harmless hardening.
 
-## Kernel strategy decision
+## Kernel strategy decision (updated 2026-12-26)
 
-**Decision: stay on mainline `linux` + `steamdeck-dkms`.**
+**Decision: switched to `linux-cachyos-deckify`** (CachyOS Handheld
+kernel with Valve's handheld patches built in: EC drivers, fan control,
+battery charge limit, panel/EDID handling).
 
-Rationale:
-- Boot-blockers found so far were our own bugs, not missing kernel patches.
-- linux-cachyos-deckify / linux-neptune would vendor Valve's patch set
-  (built-in EC drivers, OLED fixes) at the cost of an additional binary
-  repo trust surface and non-vanilla kernel maintenance.
-- Re-evaluate if physical validation shows functional breakage traced to
-  mainline (audio DSP, touchscreen, suspend). Deckify remains the
-  documented fallback (Phase 2 backlog).
+Rationale for the switch: on real Deck hardware, mainline+dkms produced
+nondeterministic boot hangs at random services (observed: Plymouth,
+OpenSSH) alongside the probe noise below — costing too much during
+physical validation. Deckify is also the community-recommended kernel
+for Steam Deck on Arch (CachyOS Handheld default). The UI is unaffected:
+Omarchy/Hyprland and Gaming Mode are kernel-agnostic.
+
+`steamdeck-dkms` was removed from the manifest (redundant — EC drivers
+are built into deckify). The CachyOS repo key was verified manually
+(fingerprint 882DCFE48E2051D48E2562ABF3B607488DB35A47, package signature
+verified with GPG) before adding the repo.
 
 ## Physical validation status (2026-12-26)
 
