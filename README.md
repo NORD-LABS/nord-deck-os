@@ -9,6 +9,7 @@
 [![Desktop](https://img.shields.io/badge/Desktop-Omarchy%20·%20Hyprland-2E7CFF?style=for-the-badge&logo=hyprland&logoColor=F2F6FC&labelColor=0A1628)](https://omarchy.org)
 [![Kernel](https://img.shields.io/badge/Kernel-linux--cachyos--deckify-0A1628?style=for-the-badge&logo=linux&logoColor=2E7CFF&labelColor=060D18)](docs/deck-hardware-findings.md)
 [![Target](https://img.shields.io/badge/Hardware-Steam%20Deck%20LCD-F2F6FC?style=for-the-badge&logo=steamdeck&logoColor=2E7CFF&labelColor=0A1628)](docs/hardware-matrix.md)
+[![AI-Built](https://img.shields.io/badge/AI--Built-~100%25%20Code%20·%20Human%20Directed-2E7CFF?style=for-the-badge&labelColor=0A1628)](#-built-with-ai--transparency)
 [![License](https://img.shields.io/badge/License-GPL--3.0-8FA3C4?style=for-the-badge&labelColor=0A1628)](LICENSE)
 
 <h3><strong>The handheld experience. Reimagined.</strong></h3>
@@ -25,6 +26,7 @@
   <a href="#-hardware-compatibility">Hardware</a> ·
   <a href="#-build--install">Build &amp; Install</a> ·
   <a href="#-roadmap">Roadmap</a> ·
+  <a href="#-built-with-ai--transparency">Built with AI</a> ·
   <a href="docs/getting-started.md">Docs</a>
 </p>
 
@@ -235,13 +237,48 @@ Full task checklist in [ROADMAP.md](ROADMAP.md).
 
 ---
 
+## 🤖 Built with AI — Transparency & Credits
+
+**~100% of the code, scripts, ISO profile, branding SVGs, and documentation in this repository were written, audited, and refined with AI coding agents** — under **100% human direction, product vision, and physical hardware validation** on a real Steam Deck LCD.
+
+We believe in radical transparency about how modern open-source software is built.
+
+### AI Share Breakdown
+
+| Layer | AI-Generated | Human Role |
+| :--- | :---: | :--- |
+| **OS Profile, Scripts & Installer** (`profile/`, `scripts/`, `nord-*`) | **~100%** | Requirements, architecture decisions, safety gates |
+| **Documentation & Technical Audits** (`README.md`, `docs/`, `docs/reviews/`) | **~100%** | Fact-checking, final editorial review |
+| **Brand Identity & Vector Assets** (`assets/branding/*.svg`) | **~100%** | Creative direction, aesthetic standards, typography choice |
+| **Physical Hardware Validation** (Steam Deck LCD flashing & live testing) | **0%** | **100% Human** — flashing, booting, gaming, and verifying on real hardware |
+
+### Models & Companies Credited
+
+| Company | Models / Agents | Contribution to NØRD DECK OS |
+| :--- | :--- | :--- |
+| [![Anthropic](https://img.shields.io/badge/Anthropic-0A1628?style=for-the-badge&logo=anthropic&logoColor=F2F6FC)](https://www.anthropic.com) [![Claude](https://img.shields.io/badge/Claude-2E7CFF?style=for-the-badge&logo=claude&logoColor=F2F6FC)](https://claude.ai) | **Claude** (`Claude Code` — Opus / Sonnet) | Core `archiso` build system, `nord-install`, `nord-recovery`, `greetd`/Gamescope/Hyprland session plumbing, `linux-cachyos-deckify` integration, QEMU & hardware debugging |
+| [![Google DeepMind](https://img.shields.io/badge/Google%20DeepMind-0A1628?style=for-the-badge&logo=googlegemini&logoColor=2E7CFF)](https://deepmind.google) | **Gemini** (`Antigravity` / Gemini models) | Independent EAC / Secure Boot trust-chain audit ([audit report](docs/reviews/eac-audit-2026-12-26.md)), rescue USB security fixes, README redesign, and flat-vector **Ø** brand identity |
+| [![OpenAI](https://img.shields.io/badge/OpenAI-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://openai.com) | **Codex / GPT** | Development assistance, research, and workflow support across the NØRD LABS ecosystem |
+| [![Nous Research](https://img.shields.io/badge/Nous%20Research-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://nousresearch.com) | **Hermes Agent** | Initial EAC Linux v2 / Fortnite pre-flight research and draft setup scripts (independently audited afterwards) |
+
+### What Was Built with AI
+
+- **ISO & Build Pipeline:** `archiso` profile, offline package cache staging, reproducible build, QEMU UEFI validation, and guarded USB writer (`scripts/build.sh`, `validate-vm.sh`, `write-usb.sh`).
+- **Installer & Recovery:** Guided `nord-install` with `ERASE-INTERNAL` confirmation & microSD hard-block, plus `nord-recovery`.
+- **Dual-Mode Sessions:** `greetd` autologin, Gamescope + official Steam GamepadUI, Omarchy + Hyprland + `squeekboard`, and bidirectional `nord-session-select`.
+- **Hardware & Security:** Steam Deck LCD integration (`linux-cachyos-deckify`, `steamdeck-dsp`, `jupiter-fan-control`, `steam-powerbuttond`, udev rules), script reviews, and EAC Linux v2 dual-boot research & scripts.
+- **Docs & Branding:** Hardware compatibility matrix, architecture/recovery/install guides, and the complete flat-vector SVG identity in `assets/branding/`.
+
+> [!NOTE]
+> **No affiliation.** NØRD DECK OS is an independent open-source project by NØRD LABS. It is **not affiliated with, sponsored by, or endorsed by Anthropic, Google / Google DeepMind, OpenAI, Nous Research, Valve, or Omarchy**. All company names, model names, and logos are trademarks of their respective owners and are displayed solely for transparent attribution.
+
+---
+
 ## 🤝 Contributing & Acknowledgments
 
 Issues, PRs, and **real hardware validation reports** are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities via [SECURITY.md](SECURITY.md).
 
 Built on the shoulders of [Arch Linux](https://archlinux.org), [Omarchy](https://omarchy.org), [Hyprland](https://hypr.land), [CachyOS](https://cachyos.org), [Valve's Gamescope & Steam](https://github.com/ValveSoftware), [SteamDeckHomebrew](https://github.com/SteamDeckHomebrew), and the handheld-Linux community (Bazzite, ChimeraOS). Full attribution and licenses live in [docs/upstream-dependencies.md](docs/upstream-dependencies.md).
-
-> NØRD DECK OS is an independent open-source project and is **not affiliated with or endorsed by Valve or Omarchy**.
 
 ## 📄 License
 
