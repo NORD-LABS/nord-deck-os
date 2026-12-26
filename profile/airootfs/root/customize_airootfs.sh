@@ -69,11 +69,11 @@ echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 
 # 4. Brand the live environment as NØRD DECK OS (os-release is shipped by
 #    the omarchy/filesystem packages and would otherwise read "Omarchy").
-if [[ -e /usr/lib/os-release ]]; then
+for f in /usr/lib/os-release /etc/os-release; do
+  [[ -e "${f}" ]] || continue
   sed -i \
     -e 's|^NAME=.*|NAME="NORD DECK OS"|' \
     -e 's|^PRETTY_NAME=.*|PRETTY_NAME="NØRD DECK OS"|' \
     -e 's|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION="NØRD DECK OS"|' \
-    /usr/lib/os-release
-fi
-[[ -e /etc/os-release ]] || ln -sf ../usr/lib/os-release /etc/os-release
+    "${f}"
+done
