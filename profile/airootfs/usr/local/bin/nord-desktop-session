@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
 # NØRD DECK OS — Desktop Mode session (Omarchy / Hyprland via UWSM)
 set -u
+
+# Apply the default theme once, after the Omarchy config exists (doing it
+# in nord-firstboot is too early: ~/.config/omarchy doesn't exist yet).
+THEME_STAMP="${HOME}/.local/state/nord/theme.done"
+if [[ ! -f "${THEME_STAMP}" ]]; then
+  mkdir -p "$(dirname "${THEME_STAMP}")"
+  ( sleep 8; omarchy theme set jade-horse >/dev/null 2>&1 \
+      && touch "${THEME_STAMP}" ) &
+fi
+
 exec uwsm start hyprland-uwsm.desktop
