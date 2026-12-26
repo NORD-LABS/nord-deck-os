@@ -7,6 +7,10 @@ versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **NØRD BOOT — PISTACHIO EDITION** (`docs/nord-boot-pistachio.md`):
+  - Native Plymouth boot splash (`nord-pistachio`) in solid Pistachio (`#D5E2B4`) and Dark Olive (`#20291B`) with centered geometric `NØRD` wordmark, `DECK OS` subtitle, minimalist horizontal loading bar, and bottom Omarchy lockup.
+  - Native 1280×800 landscape + 2× responsive scaling for external monitors, diagnostic `Esc` logs and LUKS prompt preserved.
+  - Integrated into the ISO installer (`nord-install`) with Secure Boot-aware install/rollback scripts (`scripts/nord-boot-pistachio-install.sh`, `scripts/nord-boot-pistachio-rollback.sh`) that verify PE kernel signatures after `mkinitcpio`.
 - **NØRD DESKTOP (Project Aurora — Operation Design Overhaul)** — handheld-native Desktop Mode shell built on Omarchy + Hyprland + Quickshell (documented in `DESIGN.md` and `docs/nord-desktop-aurora.md`):
   - **NØRD AURORA DESIGN SYSTEM** (`DESIGN.md` + reusable `NordTokens.qml`): Scandinavian industrial minimalism with `Adwaita Sans` UI typography, `JetBrainsMono Nerd Font` strictly for technical telemetry, tonal depth surfaces, visible controller focus rings, and Emil Kowalski motion curves honoring `reduced_motion`.
   - Redesigned **NØRD Settings** (`nord-control-center`) with native sliders (brightness/volume), native switches (controller nav, reduced motion), live `Connected displays` Hyprland telemetry, `NØRD Secure Boot` status badge, and bottom controller legend bar.

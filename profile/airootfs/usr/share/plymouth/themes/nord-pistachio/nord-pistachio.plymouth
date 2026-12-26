@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=NØRD Boot — Pistachio Edition
+Description=Minimalist Pistachio (#D5E2B4) and Dark Olive (#20291B) boot splash for NØRD DECK OS
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/nord-pistachio
+ScriptFile=/usr/share/plymouth/themes/nord-pistachio/nord-pistachio.script

@@ -1,0 +1,181 @@
+# NØRD BOOT — PISTACHIO EDITION
+# Native Plymouth script theme for NØRD DECK OS (Steam Deck LCD 1280x800 + external displays)
+# Background: solid Pistachio #D5E2B4 | Foreground: Dark Olive #20291B
+# No gradients, no decorative clutter, preserves diagnostic messages (Esc) and LUKS prompts.
+
+# Solid Pistachio #D5E2B4 -> RGB(213, 226, 180)
+Window.SetBackgroundTopColor(0.835294, 0.886275, 0.705882);
+Window.SetBackgroundBottomColor(0.835294, 0.886275, 0.705882);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+cx = screen_w / 2;
+cy = screen_h / 2;
+
+# Responsive scale relative to native Steam Deck LCD 1280x800 landscape
+scale = screen_h / 800.0;
+if (scale < 0.75) scale = 0.75;
+if (scale > 2.2) scale = 2.2;
+
+# Load high-res 2x rasterized wordmark & subtitle assets (Dark Olive #20291B)
+raw_wordmark = Image("wordmark.png");
+raw_subtitle = Image("subtitle.png");
+raw_track    = Image("track.png");
+raw_pill     = Image("pill.png");
+raw_omarchy  = Image("omarchy-logo.png");
+
+wm_w = Math.Int(raw_wordmark.GetWidth() * 0.5 * scale);
+wm_h = Math.Int(raw_wordmark.GetHeight() * 0.5 * scale);
+img_wordmark = raw_wordmark.Scale(wm_w, wm_h);
+
+sub_w = Math.Int(raw_subtitle.GetWidth() * 0.5 * scale);
+sub_h = Math.Int(raw_subtitle.GetHeight() * 0.5 * scale);
+img_subtitle = raw_subtitle.Scale(sub_w, sub_h);
+
+track_w = Math.Int(raw_track.GetWidth() * 0.5 * scale);
+track_h = Math.Int(raw_track.GetHeight() * 0.5 * scale);
+img_track = raw_track.Scale(track_w, track_h);
+
+pill_w = Math.Int(raw_pill.GetWidth() * 0.5 * scale);
+pill_h = Math.Int(raw_pill.GetHeight() * 0.5 * scale);
+img_pill = raw_pill.Scale(pill_w, pill_h);
+
+om_w = Math.Int(raw_omarchy.GetWidth() * 0.5 * scale);
+om_h = Math.Int(raw_omarchy.GetHeight() * 0.5 * scale);
+img_omarchy = raw_omarchy.Scale(om_w, om_h);
+
+# Vertical composition centered slightly above optical center
+gap_sub   = Math.Int(14 * scale);
+gap_bar   = Math.Int(34 * scale);
+total_h   = wm_h + gap_sub + sub_h + gap_bar + track_h;
+top_y     = Math.Int(cy - (total_h / 2) - (8 * scale));
+
+spr_wordmark = Sprite(img_wordmark);
+spr_wordmark.SetX(Math.Int(cx - wm_w / 2));
+spr_wordmark.SetY(top_y);
+spr_wordmark.SetZ(10);
+spr_wordmark.SetOpacity(0);
+
+spr_subtitle = Sprite(img_subtitle);
+spr_subtitle.SetX(Math.Int(cx - sub_w / 2));
+spr_subtitle.SetY(top_y + wm_h + gap_sub);
+spr_subtitle.SetZ(10);
+spr_subtitle.SetOpacity(0);
+
+track_x = Math.Int(cx - track_w / 2);
+track_y = top_y + wm_h + gap_sub + sub_h + gap_bar;
+
+spr_track = Sprite(img_track);
+spr_track.SetX(track_x);
+spr_track.SetY(track_y);
+spr_track.SetZ(10);
+spr_track.SetOpacity(0);
+
+spr_pill = Sprite(img_pill);
+spr_pill.SetX(track_x);
+spr_pill.SetY(track_y);
+spr_pill.SetZ(11);
+spr_pill.SetOpacity(0);
+
+spr_omarchy = Sprite(img_omarchy);
+spr_omarchy.SetX(Math.Int(cx - om_w / 2));
+spr_omarchy.SetY(Math.Int(screen_h - om_h - (40 * scale)));
+spr_omarchy.SetZ(10);
+spr_omarchy.SetOpacity(0);
+
+# Animation state (60 Hz Plymouth refresh)
+frame = 0;
+quitting = 0;
+quit_frame = 0;
+fade_in_frames = 36;    # ~0.60 s ease-out fade-in
+fade_out_frames = 20;   # ~0.33 s ease-out fade-out
+cycle_frames = 96;      # ~1.60 s calm pendulum travel
+travel = track_w - pill_w;
+
+fun ease_out_cubic(t) {
+  inv = 1.0 - t;
+  return 1.0 - (inv * inv * inv);
+}
+
+fun refresh_callback() {
+  frame++;
+
+  if (quitting == 1) {
+    quit_frame++;
+    qt = quit_frame / fade_out_frames;
+    if (qt > 1.0) qt = 1.0;
+    alpha = 1.0 - ease_out_cubic(qt);
+  } else {
+    ft = frame / fade_in_frames;
+    if (ft > 1.0) ft = 1.0;
+    alpha = ease_out_cubic(ft);
+  }
+
+  spr_wordmark.SetOpacity(alpha);
+  spr_subtitle.SetOpacity(alpha * 0.78);
+  spr_track.SetOpacity(alpha * 0.22);
+  spr_pill.SetOpacity(alpha * 0.92);
+  spr_omarchy.SetOpacity(alpha * 0.65);
+
+  # Smooth cosine-eased horizontal travel (minimalist hardware loader)
+  phase = (frame % cycle_frames) / cycle_frames;
+  pos = 0.5 - 0.5 * Math.Cos(phase * 6.2831853);
+  spr_pill.SetX(Math.Int(track_x + (pos * travel)));
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Preserve diagnostic / fsck / system messages in Dark Olive #20291B
+msg_sprite = Sprite();
+msg_sprite.SetZ(20);
+
+fun message_callback(text) {
+  if (text == "") {
+    msg_sprite.SetOpacity(0);
+    return;
+  }
+  img = Image.Text(text, 0.125490, 0.160784, 0.105882, 0.85, "Adwaita Sans 12");
+  msg_sprite.SetImage(img);
+  msg_sprite.SetX(Math.Int(cx - img.GetWidth() / 2));
+  msg_sprite.SetY(Math.Int(screen_h - (56 * scale)));
+  msg_sprite.SetOpacity(1);
+}
+
+Plymouth.SetMessageFunction(message_callback);
+
+# Password prompt support (if LUKS disk encryption is ever enabled)
+prompt_sprite = Sprite();
+prompt_sprite.SetZ(25);
+bullets_sprite = Sprite();
+bullets_sprite.SetZ(25);
+
+fun display_normal_callback() {
+  prompt_sprite.SetOpacity(0);
+  bullets_sprite.SetOpacity(0);
+}
+
+fun display_password_callback(prompt, bullets) {
+  p_img = Image.Text(prompt, 0.125490, 0.160784, 0.105882, 0.95, "Adwaita Sans 13");
+  prompt_sprite.SetImage(p_img);
+  prompt_sprite.SetX(Math.Int(cx - p_img.GetWidth() / 2));
+  prompt_sprite.SetY(track_y + Math.Int(36 * scale));
+  prompt_sprite.SetOpacity(1);
+
+  dot_str = "";
+  for (i = 0; i < bullets; i++) dot_str += "• ";
+  b_img = Image.Text(dot_str, 0.125490, 0.160784, 0.105882, 0.95, "Adwaita Sans 15");
+  bullets_sprite.SetImage(b_img);
+  bullets_sprite.SetX(Math.Int(cx - b_img.GetWidth() / 2));
+  bullets_sprite.SetY(track_y + Math.Int(64 * scale));
+  bullets_sprite.SetOpacity(1);
+}
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+fun quit_callback() {
+  quitting = 1;
+  quit_frame = 0;
+}
+
+Plymouth.SetQuitFunction(quit_callback);
