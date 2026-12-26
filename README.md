@@ -77,6 +77,22 @@ nord-session-select desktop    # → Omarchy + Hyprland desktop
 
 ---
 
+## ✨ NØRD BOOT — Pistachio Edition & Aurora Desktop
+
+<div align="center">
+
+![NØRD BOOT — Pistachio Edition](assets/screenshots/nord-boot-pistachio-preview.png)
+
+*Native Plymouth boot splash (`nord-pistachio`) in solid Pistachio (`#D5E2B4`) and Dark Olive (`#20291B`) — native 1280×800 landscape, responsive scaling for external displays, diagnostic `Esc` logs and Secure Boot signatures preserved ([docs](docs/nord-boot-pistachio.md)).*
+
+</div>
+
+| Desktop Mode (`NØRD DESKTOP · Aurora`) | NØRD Settings (`Display & Profile`) |
+| :---: | :---: |
+| ![Aurora Desktop](assets/screenshots/aurora-desktop.png) | ![NØRD Settings](assets/screenshots/aurora-settings-display.png) |
+
+---
+
 ## 🏆 Why NØRD DECK OS over SteamOS?
 
 SteamOS is a fantastic console OS — right up until you want to **actually own your hardware**. Its immutable read-only filesystem wipes system changes on every update, its Arch base is frozen months behind upstream, and Desktop Mode drops you into a heavy KDE Plasma session that wasn't built for speed or minimalism.
