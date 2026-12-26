@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 96" width="560" height="96" role="img" aria-label="Works with Steam Deck and Valve logo">
+  <title>Works with Steam Deck™ — Valve</title>
+  <rect x="0.75" y="0.75" width="558.5" height="94.5" rx="16" fill="#0A1628" stroke="#8FA3C4" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Official Steam Deck icon -->
+  <g transform="translate(28 24) scale(2.0)">
+    <path fill="#2E7CFF" d="M8.999 0v4.309c4.242 0 7.694 3.45 7.694 7.691s-3.452 7.691-7.694 7.691V24c6.617 0 12-5.383 12-12s-5.383-12-12-12Zm0 6.011c-3.313 0-6 2.687-5.998 6a5.999 5.999 0 1 0 5.998-6z"/>
+  </g>
+
+  <!-- Works with Steam Deck™ -->
+  <text x="92" y="42" font-family="'SF Pro Display', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" letter-spacing="1.6" fill="#8FA3C4">WORKS WITH</text>
+  <text x="92" y="70" font-family="'SF Pro Display', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" letter-spacing="0.4" fill="#F2F6FC">Steam Deck<tspan font-size="13" font-weight="500" dy="-9" fill="#8FA3C4">™</tspan></text>
+
+  <!-- Vertical divider -->
+  <line x1="354" y1="24" x2="354" y2="72" stroke="#8FA3C4" stroke-opacity="0.22" stroke-width="1"/>
+
+  <!-- Official VALV^E logo -->
+  <g transform="translate(384 30) scale(6.0, 6.0) translate(0 -8.5)">
+    <path fill="#F2F6FC" d="M0 8.579v6.842h24V8.58zm1.8 1.415h.793l.776 3.044.76-3.044h.836l-1.227 4.029H3zm5.488 0h1.084l1.145 4.034h-.814l-.27-1.007H7.228s-.21.81-.254.99c-.242.017-.83 0-.83 0zm4.184 0h.792v3.352h1.69v.677h-2.482zm3.45 0h.816l.776 3.005.754-3.005h.815l-1.222 4.034h-.716zm4.828 0h1.69v.522h-1.084v.584h.99v.523h-.99v.6h1.084v.523h-1.69zm-11.902.68l-.426 1.702h.89z"/>
+  </g>
+</svg>

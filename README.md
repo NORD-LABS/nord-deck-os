@@ -256,11 +256,11 @@ We believe in radical transparency about how modern open-source software is buil
 
 | Company | Models / Agents | Contribution to NØRD DECK OS |
 | :--- | :--- | :--- |
-| [![Anthropic](https://img.shields.io/badge/Anthropic-0A1628?style=for-the-badge&logo=anthropic&logoColor=F2F6FC)](https://www.anthropic.com) [![Claude](https://img.shields.io/badge/Claude-2E7CFF?style=for-the-badge&logo=claude&logoColor=F2F6FC)](https://claude.ai) | **Claude** (`Claude Code` — Opus / Sonnet) | Core `archiso` build system, `nord-install`, `nord-recovery`, `greetd`/Gamescope/Hyprland session plumbing, `linux-cachyos-deckify` integration, QEMU & hardware debugging |
-| [![Google DeepMind](https://img.shields.io/badge/Google%20DeepMind-0A1628?style=for-the-badge&logo=googlegemini&logoColor=2E7CFF)](https://deepmind.google) | **Gemini** (`Antigravity` / Gemini models) | Independent EAC / Secure Boot trust-chain audit ([audit report](docs/reviews/eac-audit-2026-12-26.md)), rescue USB security fixes, README redesign, and flat-vector **Ø** brand identity |
-| [![OpenAI](https://img.shields.io/badge/OpenAI-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://openai.com) | **Codex / GPT** | Development assistance, research, and workflow support across the NØRD LABS ecosystem |
-| [![Nous Research](https://img.shields.io/badge/Nous%20Research-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://nousresearch.com) | **Hermes Agent** | Initial EAC Linux v2 / Fortnite pre-flight research and draft setup scripts (independently audited afterwards) |
-| [![Moonshot AI](https://img.shields.io/badge/Moonshot%20AI-0A1628?style=for-the-badge&logo=moonshotai&logoColor=F2F6FC)](https://www.moonshot.cn) [![Kimi](https://img.shields.io/badge/Kimi-2E7CFF?style=for-the-badge&logo=kimi&logoColor=F2F6FC)](https://kimi.moonshot.cn) | **Kimi K3** | Engineering assistance, research, and agentic workflow contributions |
+| <img src="assets/branding/logos/anthropic.svg" width="18" height="18" alt="Anthropic" valign="middle" /> &nbsp;<img src="assets/branding/logos/claude.svg" width="18" height="18" alt="Claude" valign="middle" /> &nbsp;[**Anthropic**](https://www.anthropic.com) | **Claude** (`Claude Code` — Opus / Sonnet) | Core `archiso` build system, `nord-install`, `nord-recovery`, `greetd`/Gamescope/Hyprland session plumbing, `linux-cachyos-deckify` integration, QEMU & hardware debugging |
+| <img src="assets/branding/logos/gemini.svg" width="18" height="18" alt="Google DeepMind Gemini" valign="middle" /> &nbsp;[**Google DeepMind**](https://deepmind.google) | **Gemini** (`Antigravity` / Gemini models) | Independent EAC / Secure Boot trust-chain audit ([audit report](docs/reviews/eac-audit-2026-12-26.md)), rescue USB security fixes, README redesign, and flat-vector **Ø** brand identity |
+| <img src="assets/branding/logos/openai.svg" width="18" height="18" alt="OpenAI" valign="middle" /> &nbsp;[**OpenAI**](https://openai.com) | **Codex / GPT** | Development assistance, research, and workflow support across the NØRD LABS ecosystem |
+| <img src="assets/branding/logos/nousresearch.svg" width="18" height="18" alt="Nous Research" valign="middle" /> &nbsp;[**Nous Research**](https://nousresearch.com) | **Hermes Agent** | Initial EAC Linux v2 / Fortnite pre-flight research and draft setup scripts (independently audited afterwards) |
+| <img src="assets/branding/logos/moonshot.svg" width="18" height="18" alt="Moonshot AI" valign="middle" /> &nbsp;<img src="assets/branding/logos/kimi.svg" width="18" height="18" alt="Kimi" valign="middle" /> &nbsp;[**Moonshot AI**](https://www.moonshot.cn) | **Kimi K3** | Engineering assistance, research, and agentic workflow contributions |
 
 ### What Was Built with AI
 
@@ -289,4 +289,8 @@ Built on the shoulders of [Arch Linux](https://archlinux.org), [Omarchy](https:/
 
 <div align="center">
   <img src="assets/branding/wordmark-horizontal.svg" alt="NØRD DECK OS" width="260" />
+  <br /><br />
+  <img src="assets/branding/logos/works-with-steam-deck.svg" alt="Works with Steam Deck™ — Valve" width="420" />
+  <br />
+  <sub>Steam® and Steam Deck™ are trademarks and/or registered trademarks of Valve Corporation in the U.S. and/or other countries. Independent project — not affiliated with or endorsed by Valve Corporation.</sub>
 </div>
