@@ -96,10 +96,8 @@ bold "Installing base system…"
 # pacstrap kernel installation; our ESP is mounted at /mnt/boot.
 mkdir -p /mnt/etc/default
 printf 'ESP_PATH=/boot\n' > /mnt/etc/default/limine
-# Restore Omarchy's mkinitcpio drop-ins for the installed system
-# (the live ISO moved them aside to build its own archiso initramfs).
-mkdir -p /mnt/etc/mkinitcpio.conf.d
-cp -a /var/backups/omarchy-mkinitcpio.conf.d/. /mnt/etc/mkinitcpio.conf.d/ 2>/dev/null || true
+# NOTE: do NOT pre-copy Omarchy's mkinitcpio drop-ins here — the
+# omarchy-settings package ships them and pacman would fail on conflicts.
 # Populate the CachyOS key into the live keyring so pacstrap can verify
 # the deckify kernel packages (the keyring files are shipped in the image).
 pacman-key --populate cachyos >/dev/null 2>&1 || true
