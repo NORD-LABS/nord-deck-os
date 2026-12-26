@@ -18,10 +18,11 @@ Steam Gaming Mode with a modern Hyprland desktop.
 ---
 
 > [!WARNING]
-> **Development status: pre-alpha.** The ISO builds and boots (validated in
-> QEMU on 2026-12-25). **Physical Steam Deck validation has not happened
-> yet.** Do not install this on hardware you cannot afford to recover.
-> See [Known Issues](docs/known-issues.md).
+> **Development status: alpha.** Installed and running on a real Steam
+> Deck LCD since 2026-12-26: Gaming Mode (Gamescope + Steam GamepadUI),
+> Desktop Mode (Hyprland), session switching both directions, fan/EC,
+> touchscreen, gyro, internal audio and Wi-Fi all validated on hardware.
+> This is still a young project — see [Known Issues](docs/known-issues.md).
 
 ## What is this?
 
@@ -76,10 +77,14 @@ validation checklist lives in
 claimed working until it's verified on real hardware.
 
 > [!NOTE]
-> **Fortnite is not playable** on any Steam Deck under Linux: EAC Linux v2
-> requires Secure Boot, which Deck firmware doesn't provide. This is
-> Epic's and Valve's constraint, not something this project can or will
-> bypass. Full analysis: [docs/fortnite-report.md](docs/fortnite-report.md).
+> **Fortnite on NØRD DECK OS: conditional.** EAC Linux v2 (live since Dec
+> 2026) requires Secure Boot + a distro-signed kernel. Our Deck passes 5 of
+> 8 requirements out of the box; the remaining three need a reversible
+> Secure Boot setup with the CachyOS EAC kernel as a separate boot entry.
+> Full analysis and pre-flight report:
+> [docs/fortnite-report.md](docs/fortnite-report.md) +
+> [docs/fortnite-eac-preflight.md](docs/fortnite-eac-preflight.md).
+> No anti-cheat bypass is provided or endorsed.
 
 ## Downloads
 
@@ -122,20 +127,24 @@ Status per phase: [ROADMAP.md](ROADMAP.md).
 
 | Area | State |
 |---|---|
-| ISO build | ✅ Builds reproducibly; boots to live env in QEMU (2026-12-25) |
-| Gaming Mode | 🔄 Implemented, untested on hardware |
-| Desktop Mode | 🔄 Implemented, untested on hardware |
-| Deck hardware layer | 🔄 Integrated, untested on hardware |
-| Decky Loader | 📋 First-boot install, plugins unaudited on hardware |
-| Physical validation | ❌ Not started |
-| Public release | ❌ Blocked on validation + signature trust resolution |
+| ISO build | ✅ Reproducible; QEMU-validated (2026-12-25/26) |
+| Gaming Mode | ✅ Validated on hardware (Gamescope + GamepadUI, docked TV + LCD) |
+| Desktop Mode | ✅ Validated on hardware (Hyprland, LCD rotation, animated wallpaper) |
+| Session switching | ✅ Both directions (Steam "Switch to Desktop" + launcher) |
+| Deck hardware layer | ✅ EC/fan/battery, touchscreen, gyro, audio, Wi-Fi validated |
+| Decky Loader | 🔄 First-boot install, plugins unaudited on hardware |
+| Installer | ✅ Validated end-to-end on hardware (offline cache, ERASE-INTERNAL guard) |
+| Fortnite / EAC | 🧪 Conditional path documented, awaiting owner approval |
+| Public release | 🔄 Repo public; first Release ISO after OLED/signature work |
 
-## Design decisions (from research, 2026-12-25)
+## Design decisions (from research, updated 2026-12-26)
 
-- **Kernel: mainline `linux` + `steamdeck-dkms`.** Valve's EC drivers
-  (steamdeck MFD, steamdeck-hwmon, leds-steamdeck) are still not mainlined
-  as of Linux 7.3. `linux-cachyos-deckify` / `linux-neptune` were rejected
-  to keep the ISO on vanilla Arch.
+- **Kernel: `linux-cachyos-deckify`** (CachyOS Handheld kernel with
+  Valve's handheld patches built in — EC sensors, fan, charge limit,
+  panel handling). Chosen after mainline+DKMS showed nondeterministic
+  boot stalls and SPI spam on real Deck hardware; deckify removed both.
+  An EAC-signed variant (`linux-cachyos-eac`) is supported as an
+  optional second boot entry for Fortnite (see the preflight report).
 - **Audio: `steamdeck-dsp`.** Required for functional speakers/mic.
 - **No HHD.** Deck controls are native via `hid-steam` + Steam Input.
 - **steamos-manager** isn't packaged for Arch, so the QAM lacks Valve's

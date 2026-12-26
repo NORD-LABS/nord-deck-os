@@ -5,10 +5,29 @@
 1. **Complete the backup plan** in `backup-migration.md`. Installing on the
    internal NVMe erases SteamOS.
 2. Charge the Deck above 50% (or keep it on the charger).
-3. You need: the NØRD DECK OS USB stick (see `write-usb.sh` verification
-   report), a keyboard optionally (the on-screen keyboard works in Desktop
-   Mode; the installer is console-based so a USB-C hub + keyboard is
-   recommended).
+3. You need: the NØRD DECK OS USB stick, a keyboard optionally (the
+   on-screen keyboard works in Desktop Mode; the installer is console-based
+   so a USB-C hub + keyboard is recommended).
+
+### 0b. Writing the ISO to USB — use balenaEtcher
+
+**Recommended: [balenaEtcher](https://etcher.balena.io)** — it writes and
+verifies the image in one pass, on every OS. Select the ISO, select the
+USB stick, Flash. (Validated with this project on 2026-12-26.)
+
+Alternative for Linux users who prefer the terminal (`dd` is faster but
+unforgiving — triple-check the target device):
+
+```sh
+sudo dd if=nord-deck-os-*.iso of=/dev/sdX bs=4M status=progress oflag=direct conv=fsync && sync
+# verify (must print the ISO's SHA-256 from SHA256SUMS):
+ISO=nord-deck-os-*.iso; sudo head -c $(stat -c %s $ISO) /dev/sdX | sha256sum
+```
+
+On the Deck, the stick boots from **Volume Down + Power** → *EFI USB
+Device*. Plug the stick **directly into the Deck's USB-C port** — some
+hubs/docks don't enumerate USB at boot time and the Deck silently falls
+back to the internal drive.
 
 ## 1. Boot the installer
 
