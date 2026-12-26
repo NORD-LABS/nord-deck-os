@@ -68,7 +68,12 @@ if [[ ! -d /sys/class/tpm/tpm0/pcr-sha256 ]]; then
 fi
 if ! compgen -G '/sys/firmware/acpi/tables/IVRS*' >/dev/null \
    && ! compgen -G '/sys/firmware/acpi/tables/DMAR*' >/dev/null; then
-  die "IOMMU ACPI table (IVRS/DMAR) not found"
+  PRODUCT="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
+  if [[ "${PRODUCT}" == "Jupiter" || "${PRODUCT}" == "Galileo" ]]; then
+    msg "WARNING: No IOMMU ACPI table (IVRS) on ${PRODUCT} — Epic EAC Linux v2 documents a handheld exception for IOMMU; keeping iommu.passthrough=0 on cmdline."
+  else
+    die "IOMMU ACPI table (IVRS/DMAR) not found"
+  fi
 fi
 if grep -q '\.snapshots' /proc/cmdline; then
   die "booted from a btrfs snapshot — boot the normal system first"
