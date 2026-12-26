@@ -104,17 +104,17 @@ if ls /opt/pkg-cache/*.pkg.tar.* >/dev/null 2>&1; then
   green "Offline mode: using the package cache shipped on this ISO."
   mkdir -p /mnt/var/cache/pacman/pkg
   cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
-  pacstrap -K -C /etc/pacman.conf /mnt \
+  pacstrap -K -C /usr/share/nord/pacman.conf /mnt \
     base linux-cachyos-deckify linux-firmware amd-ucode
 else
   echo "No local package cache found — online install."
-  pacstrap -K -C /etc/pacman.conf /mnt \
+  pacstrap -K -C /usr/share/nord/pacman.conf /mnt \
     base linux-cachyos-deckify linux-firmware amd-ucode
 fi
 
 # Full package set as defined by the ISO profile
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' /usr/share/nord/packages.x86_64)
-pacstrap -K -C /etc/pacman.conf /mnt "${PKGS[@]}" || \
+pacstrap -K -C /usr/share/nord/pacman.conf /mnt "${PKGS[@]}" || \
   red "Some packages failed — check the log and rerun the pacstrap step."
 
 genfstab -U /mnt >> /mnt/etc/fstab
