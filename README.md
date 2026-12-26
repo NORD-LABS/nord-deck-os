@@ -88,7 +88,7 @@ Prebuilt ISOs will be published as GitHub Releases
 validation. **No public release exists yet** — build from source:
 
 ```sh
-git clone https://github.com/NORDIQ-LABS/nord-deck-os.git
+git clone https://github.com/NORD-LABS/nord-deck-os.git
 cd nord-deck-os
 ./scripts/build.sh        # → out/*.iso + SHA256SUMS + logs/
 ./scripts/validate-vm.sh  # smoke-test boot in QEMU (UEFI)

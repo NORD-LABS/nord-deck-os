@@ -16,7 +16,7 @@ Prebuilt ISOs are published as GitHub Releases
 meanwhile:
 
 ```sh
-git clone https://github.com/NORDIQ-LABS/nord-deck-os.git
+git clone https://github.com/NORD-LABS/nord-deck-os.git
 cd nord-deck-os
 ./scripts/build.sh          # → out/*.iso + SHA256SUMS + logs/
 ```
