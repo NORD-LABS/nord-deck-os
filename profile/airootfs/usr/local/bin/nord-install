@@ -163,6 +163,7 @@ for path in \
   /usr/local/bin/nord-desktop-session \
   /usr/local/bin/nord-session-launcher \
   /usr/local/bin/nord-session-select \
+  /usr/local/bin/steamos-session-select \
   /usr/local/bin/nord-firstboot \
   /usr/local/bin/nord-recovery \
   /usr/share/wayland-sessions/nord-gaming.desktop \
