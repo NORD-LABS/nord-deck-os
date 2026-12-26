@@ -152,6 +152,7 @@ for path in \
   /etc/nord \
   /etc/greetd \
   /etc/skel/.config \
+  /etc/sudoers.d/nord-session \
   /etc/sysusers.d/90-nord.conf \
   /etc/tmpfiles.d/90-nord.conf \
   /etc/sysctl.d/80-gaming.conf \
@@ -182,11 +183,15 @@ arch-chroot /mnt bash -e <<'CHROOT'
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
 # The static live getty autologin is not wanted on installed systems.
 rm -f /etc/systemd/system/multi-user.target.wants/getty@tty1.service
+echo nord-deck > /etc/hostname
+# wheel needs sudo for the deck user (Arch default ships it commented out)
+sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
 systemctl enable greetd.service
 systemctl enable nord-firstboot.service
 systemctl enable steam-powerbuttond.service
 systemctl enable haveged.service
 systemctl enable NetworkManager.service
+systemctl enable sshd.service
 systemctl disable systemd-networkd.service systemd-resolved.service 2>/dev/null || true
 systemctl enable bluetooth.service
 systemctl enable fstrim.timer
