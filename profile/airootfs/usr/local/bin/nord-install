@@ -169,6 +169,11 @@ chmod 0755 /mnt/usr/local/bin/nord-*
 arch-chroot /mnt bash -e <<'CHROOT'
 # Point the local package repo at the copy shipped with the install
 sed -i 's|^Server = file:///home/theodorebeaupre/nord-deck-os/local-repo|Server = file:///opt/nord-local-repo|' /etc/pacman.conf
+# Installed systems boot to graphical.target (greetd display manager);
+# the live ISO boots multi-user.target.
+ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
+# The static live getty autologin is not wanted on installed systems.
+rm -f /etc/systemd/system/multi-user.target.wants/getty@tty1.service
 systemctl enable greetd.service
 systemctl enable nord-firstboot.service
 systemctl enable steam-powerbuttond.service
