@@ -8,24 +8,35 @@ from Arch Linux, Omarchy and Valve's userspace; this document covers what
 
 ## Current trust configuration (development)
 
-Two repositories currently use `SigLevel = Optional TrustAll` in
-`profile/pacman.conf`:
+### Omarchy
 
-| Repo | Why | Risk |
-|---|---|---|
-| `[omarchy]` (pkgs.omarchy.org) | archiso bootstrap keyring has no omarchy keys | MITM or poisoned mirror would be accepted |
-| `[nord-local]` (local file repo) | locally built, unsigned packages | build-host local only; no network exposure |
+For a fresh build, run `scripts/build.sh`. Use `scripts/build.sh --clean`
+to discard prior archiso work, including cached configuration and packages.
+The build host must already have trusted `archlinux-keyring` and
+`omarchy-keyring` packages. The [upstream builder](https://github.com/omacom-io/omarchy-iso/blob/master/builder/build-iso.sh)
+bootstraps Omarchy with a bundled public key and a local signature on
+`40DFB630FF42BCFFB047046CF0134EE680CAC571` before installing the keyring.
 
-### Resolution path (required before public distribution)
+Our build trusts the host's installed keyring files. Before pacstrap runs,
+the script initializes a temporary GPGDir, populates it with both keyrings
+and passes the generated configuration to mkarchiso via `-C`. The temporary
+directory is removed on exit. The host's pacman trust database is unchanged.
 
-1. **Omarchy repo**: vendor the official omarchy keyring into the build
-   (`pacman-key --populate` step in `customize_airootfs.sh` after pinning
-   the key fingerprint published by Omarchy), then set
-   `SigLevel = Required`.
-2. **nord-local**: sign the repo database and packages with a project
+`[omarchy]` requires valid package signatures from trusted keys in this
+combined keyring. Signers are not restricted by repository. Database
+signatures are checked when present, so unsigned metadata remains a risk.
+
+### Local packages
+
+`[nord-local]` still uses `Optional TrustAll` for unsigned local builds.
+Anyone able to modify the local repository can supply packages.
+
+### Required before public distribution
+
+1. **nord-local**: sign the repo database and packages with a project
    signing key; ship the public key + fingerprint in
    `/usr/share/nord/` and in release notes; set `SigLevel = Required`.
-3. CI builds must fail if any repo in `profile/pacman.conf` uses
+2. CI builds must fail if any repo in `profile/pacman.conf` uses
    `TrustAll` on release branches.
 
 ## Installer safety model

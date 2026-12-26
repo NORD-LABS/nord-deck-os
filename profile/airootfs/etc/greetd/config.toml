@@ -3,6 +3,9 @@
 # Logging out of a session drops into tuigreet, where either session
 # can be picked manually.
 
+[terminal]
+vt = 1
+
 [initial_session]
 command = "/usr/local/bin/nord-session-launcher"
 user = "deck"

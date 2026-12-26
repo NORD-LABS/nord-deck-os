@@ -17,6 +17,16 @@ if [[ "${1:-}" == "--clean" ]]; then
   sudo rm -rf "${WORK}"
 fi
 
+# archiso caches both its resolved pacman.conf and the package install.
+if [[ -e "${WORK}/base._make_pacman_conf" ]]; then
+  echo "Cached archiso configuration found. Rebuild with scripts/build.sh --clean." >&2
+  exit 1
+fi
+if ! pacman -Q omarchy-keyring >/dev/null; then
+  echo "Build requires a trusted omarchy-keyring package on the host." >&2
+  exit 1
+fi
+
 # Stage docs and package manifest into the live image
 mkdir -p "${PROFILE}/airootfs/usr/share/nord/docs"
 cp -f "${REPO_DIR}/profile/packages.x86_64" \
@@ -28,8 +38,16 @@ fi
 echo "Building NØRD DECK OS — logging to ${LOG}"
 echo "Started: $(date -Is)" | tee "${LOG}"
 
-# mkarchiso must run as root; -v for verbose output, -w/-o keep paths local
-sudo mkarchiso -v -w "${WORK}" -o "${OUT}" "${PROFILE}" 2>&1 | tee -a "${LOG}"
+# pacstrap verifies packages before customization. Keep trust local to this build.
+sudo bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" <<'BUILD' 2>&1 | tee -a "${LOG}"
+tmp=$(mktemp -d /tmp/nord-archiso.XXXXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+keys="$tmp/gnupg"
+pacman-key --gpgdir "$keys" --init
+pacman-key --gpgdir "$keys" --populate archlinux omarchy
+sed "/^\[options\]$/a GPGDir = $keys" "$3/pacman.conf" > "$tmp/pacman.conf"
+mkarchiso -v -C "$tmp/pacman.conf" -w "$1" -o "$2" "$3"
+BUILD
 
 echo "Finished: $(date -Is)" | tee -a "${LOG}"
 
