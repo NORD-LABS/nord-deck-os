@@ -30,7 +30,8 @@ for f in \
 done
 
 # nord-local packages referenced by the manifest must have a PKGBUILD
-for pkg in steamdeck-dsp; do
+LOCAL_PKGS=(steamdeck-dsp)
+for pkg in "${LOCAL_PKGS[@]}"; do
   [[ -f "packages/${pkg}/PKGBUILD" ]] || err "missing packages/${pkg}/PKGBUILD"
 done
 

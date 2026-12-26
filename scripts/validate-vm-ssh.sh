@@ -33,7 +33,7 @@ trap 'kill ${QPID} 2>/dev/null || true' EXIT
 
 echo "Waiting for SSH (up to 6 min; pacman-init can be slow)…"
 ok=0
-for i in $(seq 1 120); do
+for _ in $(seq 1 120); do
   if ${SSH} true 2>/dev/null; then ok=1; break; fi
   sleep 3
 done

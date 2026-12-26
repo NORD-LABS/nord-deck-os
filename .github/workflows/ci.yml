@@ -85,7 +85,7 @@ jobs:
           docker run --rm -v "$PWD":/src -w /src archlinux:latest bash -c '
             set -euo pipefail
             pacman -Syu --noconfirm --needed \
-              qemu-system-x86-headless edk2-ovmf swtpm sbctl sbsigntools \
+              qemu-base edk2-ovmf swtpm sbctl sbsigntools \
               age gnupg mtools util-linux cpio gzip busybox linux python
             ./tests/test-eac-qemu-ovmf.sh
           '

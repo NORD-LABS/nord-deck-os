@@ -69,7 +69,7 @@ if [[ -f "${REPO_DIR}/work/efiboot.img" ]]; then
   mcopy -i "${REPO_DIR}/work/efiboot.img" ::/arch/boot/x86_64/vmlinuz-linux-cachyos-deckify "${TMPDIR}/vmlinuz.raw"
   KERNEL_SRC="${TMPDIR}/vmlinuz.raw"
 else
-  KERNEL_SRC="$(ls -t /boot/vmlinuz-* 2>/dev/null | head -1 || true)"
+  KERNEL_SRC="$(ls -t /boot/vmlinuz-* /usr/lib/modules/*/vmlinuz 2>/dev/null | head -1 || true)"
 fi
 [[ -n "${KERNEL_SRC}" && -r "${KERNEL_SRC}" ]] || fail "Readable Linux kernel not found"
 
@@ -98,7 +98,11 @@ if command -v swtpm >/dev/null 2>&1; then
     sleep 0.2
   done
   if [[ -S "${TMPDIR}/swtpm.sock" ]]; then
-    TPM_ARGS=(-chardev "socket,id=chrtpm,path=${TMPDIR}/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-crb,tpmdev=tpm0)
+    TPM_ARGS=(
+      -chardev "socket,id=chrtpm,path=${TMPDIR}/swtpm.sock"
+      -tpmdev "emulator,id=tpm0,chardev=chrtpm"
+      -device "tpm-crb,tpmdev=tpm0"
+    )
     TPM_ACTIVE=1
   fi
 fi
@@ -518,6 +522,7 @@ assert_grep "${TMPDIR}/phase3.log" "^KEXEC_DISABLED=1$" "Phase 3 must have kexec
 assert_grep "${TMPDIR}/phase3.log" "module\.sig_enforce=1" "Phase 3 cmdline must enforce module signatures"
 if [[ "${TPM_ACTIVE}" -eq 1 ]]; then
   assert_grep "${TMPDIR}/phase3.log" "^TPM_VERSION=2$" "Phase 3 must detect virtual TPM 2.0"
+  pass "Phase 3 TPM 2.0 verified via swtpm (TPM_VERSION=2)"
 fi
 pass "Phase 3: EAC entry (CA-EAC loader -> CA-EAC kernel + EAC cmdline) booted under Secure Boot ON"
 
