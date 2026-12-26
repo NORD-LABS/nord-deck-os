@@ -52,6 +52,12 @@ fi
 # the build chroot). Call the real mkinitcpio directly.
 /usr/bin/mkinitcpio -p linux
 
+# 5. Mask Omarchy splash units that bind to a display manager — there is
+#    none in the live environment, and Plymouth is already masked.
+for hook in omarchy-splash-hold.service omarchy-shutdown-splash.service; do
+  ln -sf /dev/null "/etc/systemd/system/${hook}"
+done
+
 echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 
 # 4. Brand the live environment as NØRD DECK OS (os-release is shipped by
