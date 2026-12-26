@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 480" width="800" height="480" role="img" aria-label="NORD DECK OS boot logo">
+  <title>NØRD DECK OS boot logo</title>
+  <rect width="800" height="480" fill="#04080F"/>
+  <g transform="translate(280 144) scale(1.5)">
+    <rect x="8" y="22" width="144" height="84" rx="20" fill="none" stroke="#F2F6FC" stroke-width="7"/>
+    <circle cx="80" cy="64" r="25" fill="none" stroke="#F2F6FC" stroke-width="7"/>
+    <line x1="60" y1="84" x2="100" y2="44" stroke="#2E7CFF" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="27" cy="64" r="5" fill="#2E7CFF"/>
+    <circle cx="133" cy="64" r="5" fill="#2E7CFF"/>
+  </g>
+</svg>
