@@ -23,6 +23,7 @@ file_permissions=(
   ["/usr/local/bin/nord-gaming-session"]="0:0:755"
   ["/usr/local/bin/nord-desktop-session"]="0:0:755"
   ["/usr/local/bin/nord-session-select"]="0:0:755"
+  ["/usr/local/bin/nord-session-launcher"]="0:0:755"
   ["/usr/local/bin/nord-firstboot"]="0:0:755"
   ["/usr/local/bin/nord-install"]="0:0:755"
   ["/usr/local/bin/nord-recovery"]="0:0:755"
