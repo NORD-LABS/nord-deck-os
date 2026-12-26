@@ -20,3 +20,4 @@ usb-exclude.list.local
 aur-builds/
 .qemu/
 profile/airootfs/opt/nord-local-repo/
+profile/airootfs/opt/pkg-cache/

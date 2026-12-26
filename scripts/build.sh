@@ -56,12 +56,15 @@ if [[ -d "${CACHE_SRC}" ]]; then
   echo "Staging offline package cache…"
   mkdir -p "${CACHE_DST}"
   mapfile -t PKGLIST < <(grep -vE '^\s*(#|$)' "$3/packages.x86_64")
-  pacman -Sy --dbpath "$tmp/pacdb" --noconfirm >/dev/null 2>&1 || true
+  # Reuse the host's synced repo metadata (fresh from daily updates)
+  # instead of re-syncing — unsigned omarchy mirror DBs break GPG sync.
+  mkdir -p "$tmp/pacdb"
+  cp -a /var/lib/pacman/sync "$tmp/pacdb/" 2>/dev/null || true
   staged=0
   for p in "${PKGLIST[@]}"; do
     while IFS= read -r nv; do
       [[ -n "${nv}" ]] || continue
-      f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1)"
+      f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1 || true)"
       if [[ -n "${f}" ]]; then
         ln -f "${f}" "${CACHE_DST}/" 2>/dev/null || cp -n "${f}" "${CACHE_DST}/"
         staged=$((staged + 1))
