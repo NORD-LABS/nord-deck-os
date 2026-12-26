@@ -12,6 +12,10 @@ fi
 
 echo "session=${target}" | sudo tee /etc/nord/session.conf >/dev/null
 
+# greetd only runs initial_session when /run/greetd.run is absent —
+# clear it so the new session type is picked up on restart.
+sudo rm -f /run/greetd.run
+
 # Restart the display manager so the new session is picked up.
 sudo systemctl restart greetd.service 2>/dev/null \
   || sudo systemctl restart systemd-logind.service

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SteamOS compatibility shim for NØRD DECK OS.
+# Steam's GamepadUI "Switch to Desktop" menu item calls
+# `steamos-session-select` (no arguments). SteamOS semantics:
+#   steamos-session-select            -> switch to desktop
+#   steamos-session-select gamescope  -> switch back to game mode
+set -euo pipefail
+
+case "${1:-desktop}" in
+  gamescope|gaming)
+    exec /usr/local/bin/nord-session-select gaming
+    ;;
+  *)
+    exec /usr/local/bin/nord-session-select desktop
+    ;;
+esac

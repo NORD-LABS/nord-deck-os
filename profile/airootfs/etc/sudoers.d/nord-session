@@ -1,0 +1,8 @@
+# NØRD DECK OS: the deck user may switch sessions and manage power
+# without a password (Steam's session-switch shim runs as deck).
+deck ALL=(root) NOPASSWD: /usr/bin/systemctl restart greetd.service
+deck ALL=(root) NOPASSWD: /usr/bin/systemctl restart systemd-logind.service
+deck ALL=(root) NOPASSWD: /usr/bin/tee /etc/nord/session.conf
+deck ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
+deck ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
+deck ALL=(root) NOPASSWD: /usr/bin/systemctl suspend
