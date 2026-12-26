@@ -151,6 +151,7 @@ bold "Applying NØRD DECK OS configuration…"
 for path in \
   /etc/nord \
   /etc/greetd \
+  /etc/skel/.config \
   /etc/sysusers.d/90-nord.conf \
   /etc/tmpfiles.d/90-nord.conf \
   /etc/sysctl.d/80-gaming.conf \
