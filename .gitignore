@@ -1,0 +1,21 @@
+# Build outputs
+out/
+work/
+logs/
+*.iso
+SHA256SUMS
+
+# Package build artifacts (binaries are rebuilt, not committed)
+local-repo/
+aur-builds/*/*/pkg/
+aur-builds/*/*/src/
+aur-builds/*/*.pkg.tar.*
+aur-builds/*/*-debug-*.pkg.tar.*
+
+# Runtime state
+usb-exclude.list.local
+
+# OS noise
+.DS_Store
+aur-builds/
+.qemu/
