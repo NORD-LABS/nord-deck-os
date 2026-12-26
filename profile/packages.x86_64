@@ -163,6 +163,8 @@ unzip
 # Qt WebP/etc image plugins — without them the Omarchy shell cannot
 # decode theme backgrounds (QQuickImage "Unsupported image format")
 qt6-imageformats
+# Omarchy Wallpaper Engine — video backgrounds on the desktop
+owe
 # Entropy for headless boots — pacman-init/sshd key generation stalls
 # for minutes on the Deck without it
 haveged
