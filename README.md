@@ -260,6 +260,7 @@ We believe in radical transparency about how modern open-source software is buil
 | [![Google DeepMind](https://img.shields.io/badge/Google%20DeepMind-0A1628?style=for-the-badge&logo=googlegemini&logoColor=2E7CFF)](https://deepmind.google) | **Gemini** (`Antigravity` / Gemini models) | Independent EAC / Secure Boot trust-chain audit ([audit report](docs/reviews/eac-audit-2026-12-26.md)), rescue USB security fixes, README redesign, and flat-vector **Ø** brand identity |
 | [![OpenAI](https://img.shields.io/badge/OpenAI-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://openai.com) | **Codex / GPT** | Development assistance, research, and workflow support across the NØRD LABS ecosystem |
 | [![Nous Research](https://img.shields.io/badge/Nous%20Research-0A1628?style=for-the-badge&logoColor=F2F6FC)](https://nousresearch.com) | **Hermes Agent** | Initial EAC Linux v2 / Fortnite pre-flight research and draft setup scripts (independently audited afterwards) |
+| [![Moonshot AI](https://img.shields.io/badge/Moonshot%20AI-0A1628?style=for-the-badge&logo=moonshotai&logoColor=F2F6FC)](https://www.moonshot.cn) [![Kimi](https://img.shields.io/badge/Kimi-2E7CFF?style=for-the-badge&logo=kimi&logoColor=F2F6FC)](https://kimi.moonshot.cn) | **Kimi K3** | Engineering assistance, research, and agentic workflow contributions |
 
 ### What Was Built with AI
 
@@ -270,7 +271,7 @@ We believe in radical transparency about how modern open-source software is buil
 - **Docs & Branding:** Hardware compatibility matrix, architecture/recovery/install guides, and the complete flat-vector SVG identity in `assets/branding/`.
 
 > [!NOTE]
-> **No affiliation.** NØRD DECK OS is an independent open-source project by NØRD LABS. It is **not affiliated with, sponsored by, or endorsed by Anthropic, Google / Google DeepMind, OpenAI, Nous Research, Valve, or Omarchy**. All company names, model names, and logos are trademarks of their respective owners and are displayed solely for transparent attribution.
+> **No affiliation.** NØRD DECK OS is an independent open-source project by NØRD LABS. It is **not affiliated with, sponsored by, or endorsed by Anthropic, Google / Google DeepMind, OpenAI, Nous Research, Moonshot AI, Valve, or Omarchy**. All company names, model names, and logos are trademarks of their respective owners and are displayed solely for transparent attribution.
 
 ---
 
