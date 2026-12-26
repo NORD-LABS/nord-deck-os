@@ -1,52 +1,240 @@
 #!/usr/bin/env bash
-# NØRD DECK OS — prepare a Secure Boot rescue USB BEFORE key enrollment.
+# NØRD DECK OS — prepare a pre-signed Secure Boot rescue USB BEFORE key enrollment.
 #
-# Writes the NØRD live ISO to a USB stick, then signs its boot chain
-# (systemd-boot + kernel + initramfs live on the ISO's writable FAT32
-# ESP image partition) with the local sbctl keys, so the stick still
-# boots after Secure Boot is enabled, and can clear the PK on its own
-# (it carries the encrypted sbctl backup).
+# Writes the NØRD live ISO to a USB stick, then signs its UEFI boot chain
+# (EFI loaders + live kernel on the ISO's writable FAT32 ESP partition) with
+# the local sbctl keys WITHOUT polluting sbctl's file tracking DB (no -s).
 #
-# Usage: sudo scripts/nord-eac-rescue-usb.sh /dev/sdX
-# REQUIRES: sbctl create-keys already done on the INSTALLED system.
-# Refuses mmcblk (backup microSD) and the internal NVMe.
+# Also embeds on the rescue ESP:
+#   - sbctl-keys.tar.enc  : OpenSSL AES-256-CBC (PBKDF2) encrypted /var/lib/sbctl
+#   - sbctl.zst           : compressed sbctl binary (if ESP has >4 MiB free)
+#   - RESCUE-CLEAR-PK.sh  : standalone offline script to decrypt keys & run `sbctl reset`
+#
+# Usage:
+#   sudo scripts/nord-eac-rescue-usb.sh [--iso /path/to.iso] [--dry-run] /dev/sdX
+#
+# Safety model:
+#   - Hard-refuses /dev/mmcblk* (backup microSD), /dev/nvme*, and non-USB transports.
+#   - Honors usb-exclude.list (protects external SSDs).
+#   - Requires typing RESCUE-USB before writing.
 set -euo pipefail
 
-[[ $EUID -eq 0 ]] || { echo "run as root"; exit 1; }
-DEV="${1:-}"
-[[ -b "${DEV}" ]] || { echo "usage: $0 /dev/sdX"; exit 1; }
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXCLUDE_FILE="${REPO_DIR}/usb-exclude.list"
+SBCTL_DIR="/var/lib/sbctl"
+SBCTL_DB_CERT="${SBCTL_DIR}/keys/db/db.pem"
+
+ISO=""
+DRY_RUN=0
+DEV=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --iso)
+      ISO="${2:-}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,20p' "$0"
+      exit 0
+      ;;
+    /dev/*)
+      DEV="$1"
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      echo "Usage: $0 [--iso /path/to.iso] [--dry-run] /dev/sdX" >&2
+      exit 1
+      ;;
+  esac
+done
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+if [[ -z "${ISO}" ]]; then
+  ISO="$(ls -t "${REPO_DIR}"/out/nord-deck-os-*-x86_64.iso 2>/dev/null | head -1 || true)"
+fi
+[[ -n "${ISO}" && -f "${ISO}" ]] || die "No NØRD DECK OS ISO found in ${REPO_DIR}/out/ (pass --iso PATH)"
+
+# --- Safety checks on target device -----------------------------------------
+is_excluded() {
+  local dev="$1" id base pat
+  [[ -f "${EXCLUDE_FILE}" ]] || return 1
+  for id in /dev/disk/by-id/usb-*; do
+    [[ -e "${id}" ]] || continue
+    if [[ "$(readlink -f "${id}")" == "${dev}" ]]; then
+      base="$(basename "${id}")"
+      while IFS= read -r pat; do
+        [[ -n "${pat}" && ! "${pat}" =~ ^# ]] || continue
+        [[ "${base}" == *"${pat}"* ]] && return 0
+      done < "${EXCLUDE_FILE}"
+    fi
+  done
+  return 1
+}
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "=== DRY-RUN MODE (no disk will be written or modified) ==="
+  echo "ISO       : ${ISO} ($(du -h "${ISO}" | awk '{print $1}'))"
+  echo "Target    : ${DEV:-<none specified>}"
+  echo "sbctl dir : ${SBCTL_DIR} ($( [[ -f "${SBCTL_DB_CERT}" ]] && echo 'present' || echo 'not created yet — run sbctl create-keys first' ))"
+  for tool in sbctl sbverify openssl zstd dd partprobe lsblk; do
+    printf 'Tool %-10s: %s\n' "${tool}" "$(command -v "${tool}" 2>/dev/null || echo MISSING)"
+  done
+  if [[ -n "${DEV}" ]]; then
+    case "${DEV}" in
+      /dev/mmcblk*|/dev/nvme*) die "REFUSED: ${DEV} is excluded by policy" ;;
+    esac
+    if [[ -b "${DEV}" ]]; then
+      TRAN="$(lsblk -dn -o TRAN "${DEV}" 2>/dev/null || echo unknown)"
+      [[ "${TRAN}" == "usb" ]] || die "REFUSED: ${DEV} transport is '${TRAN}', not 'usb'"
+      is_excluded "${DEV}" && die "REFUSED: ${DEV} matches ${EXCLUDE_FILE}"
+      echo "Device OK : ${DEV} (transport=${TRAN}, not excluded)"
+    fi
+  fi
+  echo "ISO ESP inspection (partition 2):"
+  sfdisk -l "${ISO}" 2>/dev/null | tail -n 5 || true
+  echo "Dry-run passed."
+  exit 0
+fi
+
+[[ $EUID -eq 0 ]] || die "run as root"
+[[ -n "${DEV}" && -b "${DEV}" ]] || die "usage: $0 [--iso /path/to.iso] /dev/sdX"
+
 case "${DEV}" in
-  /dev/mmcblk*|/dev/nvme*) echo "REFUSED: ${DEV} is excluded by policy"; exit 1 ;;
+  /dev/mmcblk*|/dev/nvme*) die "REFUSED: ${DEV} is excluded by policy (microSD/NVMe)" ;;
 esac
 
-ISO="$(ls -t ~/nord-deck-os/out/nord-deck-os-*-x86_64.iso | head -1)"
-echo "Rescue image: ${ISO}"
-echo "This will OVERWRITE ${DEV}. Type RESCUE-USB to proceed:"
-read -r confirm; [[ "${confirm}" == "RESCUE-USB" ]] || exit 1
+TRAN="$(lsblk -dn -o TRAN "${DEV}" 2>/dev/null || echo unknown)"
+[[ "${TRAN}" == "usb" ]] || die "REFUSED: ${DEV} transport is '${TRAN}' (only USB devices allowed)"
+is_excluded "${DEV}" && die "REFUSED: ${DEV} is protected by ${EXCLUDE_FILE}"
 
-# 1. Write the live ISO (run as the calling user if root is blocked)
+for tool in sbctl sbverify openssl zstd partprobe; do
+  command -v "${tool}" >/dev/null 2>&1 || die "missing required tool: ${tool}"
+done
+[[ -f "${SBCTL_DB_CERT}" ]] || die "${SBCTL_DB_CERT} missing — run 'sbctl create-keys' first"
+
+echo "Rescue ISO : ${ISO}"
+lsblk -d -o PATH,VENDOR,MODEL,SIZE,TRAN "${DEV}"
+echo
+echo "WARNING: This will OVERWRITE ${DEV}. Type RESCUE-USB to proceed:"
+read -r confirm
+[[ "${confirm}" == "RESCUE-USB" ]] || die "aborted"
+
+# --- Cleanup trap -----------------------------------------------------------
+MNT_ESP="$(mktemp -d /tmp/nord-rescue-esp.XXXXXX)"
+cleanup() {
+  if mountpoint -q "${MNT_ESP}" 2>/dev/null; then
+    umount "${MNT_ESP}" || true
+  fi
+  rmdir "${MNT_ESP}" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# --- 1. Unmount existing partitions & write live ISO ------------------------
+echo "==> 1. Unmounting existing partitions on ${DEV}…"
+lsblk -lnpo NAME "${DEV}" | tail -n +2 | while read -r part; do
+  udisksctl unmount -b "${part}" 2>/dev/null || umount "${part}" 2>/dev/null || true
+done
+
+echo "==> 2. Writing live ISO to ${DEV}…"
 dd if="${ISO}" of="${DEV}" bs=4M status=progress oflag=direct conv=fsync
 sync
+partprobe "${DEV}" 2>/dev/null || true
+udevadm settle 2>/dev/null || sleep 2
 
-# 2. Mount the ISO's ESP partition (FAT32, writable) and sign its chain
-ESP_PART="${DEV}2"
-mkdir -p /mnt/rescue-esp
-mount "${ESP_PART}" /mnt/rescue-esp
+# --- 2. Locate & mount writable FAT32 ESP partition -------------------------
+ESP_PART="$(lsblk -lnpo NAME,FSTYPE "${DEV}" | awk '$2=="vfat" {print $1; exit}')"
+[[ -n "${ESP_PART}" && -b "${ESP_PART}" ]] || ESP_PART="${DEV}2"
+[[ -b "${ESP_PART}" ]] || die "could not locate FAT32 ESP partition on ${DEV}"
 
-sbctl sign -s /mnt/rescue-esp/EFI/BOOT/BOOTX64.EFI
-sbctl sign -s /mnt/rescue-esp/EFI/BOOT/BOOTIA32.EFI 2>/dev/null || true
-for f in /mnt/rescue-esp/syslinux/*.efi /mnt/rescue-esp/EFI/**/*.efi; do
-  [[ -e "${f}" ]] && sbctl sign -s "${f}" || true
-done
-# Kernel + initramfs (archiso FAT layout: <install_dir>/boot/x86_64/)
-for f in /mnt/rescue-esp/*/boot/x86_64/vmlinuz* /mnt/rescue-esp/*/boot/*ucode*.img; do
-  [[ -e "${f}" ]] && sbctl sign -s "${f}" || true
-done
+echo "==> 3. Mounting ESP (${ESP_PART}) at ${MNT_ESP}…"
+mount -t vfat "${ESP_PART}" "${MNT_ESP}"
 
-# 3. Carry the encrypted sbctl backup on the stick
-tar -C /var/lib -c sbctl | age -p > /mnt/rescue-esp/sbctl-keys.tar.age
-echo "(age passphrase = your choice — REMEMBER IT)"
+# --- 3. Sign PE/COFF binaries WITHOUT -s (do not pollute sbctl files.json) --
+echo "==> 4. Signing UEFI loaders and live kernel (no -s flag)…"
+signed_count=0
 
-umount /mnt/rescue-esp
-echo "Rescue USB ready. AFTER enabling Secure Boot, boot-test this stick"
-echo "from Vol-Down+Power before considering the EAC setup complete."
+while IFS= read -r -d '' efi_bin; do
+  sbctl sign "${efi_bin}"
+  sbverify --cert "${SBCTL_DB_CERT}" "${efi_bin}" >/dev/null 2>&1 \
+    || die "signature verification failed on ${efi_bin}"
+  echo "    Signed & verified: ${efi_bin#${MNT_ESP}}"
+  signed_count=$((signed_count + 1))
+done < <(find "${MNT_ESP}" -type f -iname '*.efi' -print0)
+
+while IFS= read -r -d '' kern_bin; do
+  sbctl sign "${kern_bin}"
+  sbverify --cert "${SBCTL_DB_CERT}" "${kern_bin}" >/dev/null 2>&1 \
+    || die "signature verification failed on ${kern_bin}"
+  echo "    Signed & verified: ${kern_bin#${MNT_ESP}}"
+  signed_count=$((signed_count + 1))
+done < <(find "${MNT_ESP}" -type f -name 'vmlinuz*' -print0)
+
+[[ "${signed_count}" -ge 2 ]] || die "expected at least bootloader + kernel signed, got ${signed_count}"
+
+# --- 4. Embed encrypted sbctl backup + offline clear-PK helper --------------
+echo "==> 5. Embedding encrypted sbctl key backup (OpenSSL AES-256-CBC PBKDF2)…"
+echo "    Choose a passphrase you will remember (required for offline PK reset):"
+tar -C /var/lib -c sbctl \
+  | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out "${MNT_ESP}/sbctl-keys.tar.enc"
+
+# Embed compressed sbctl binary if ESP has >= 4500 KiB free (for NVMe-dead recovery)
+AVAIL_KB="$(df -k --output=avail "${MNT_ESP}" | tail -n 1 | tr -d ' ')"
+if [[ "${AVAIL_KB}" -ge 4500 ]]; then
+  echo "==> 6. Embedding compressed sbctl binary (${AVAIL_KB} KiB free on ESP)…"
+  zstd -q -19 -c "$(command -v sbctl)" > "${MNT_ESP}/sbctl.zst"
+else
+  echo "==> 6. Skipping embedded sbctl.zst (only ${AVAIL_KB} KiB free; chroot into NVMe to run sbctl)."
+fi
+
+cat > "${MNT_ESP}/RESCUE-CLEAR-PK.sh" <<'RESCUE_EOF'
+#!/usr/bin/env bash
+# NØRD DECK OS — Offline Secure Boot PK Reset (runs from the signed rescue USB)
+# Restores /var/lib/sbctl from sbctl-keys.tar.enc and runs `sbctl reset` to
+# return the Steam Deck firmware to Setup Mode (Secure Boot OFF).
+set -euo pipefail
+
+[[ $EUID -eq 0 ]] || { echo "Run as root"; exit 1; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENC="${SCRIPT_DIR}/sbctl-keys.tar.enc"
+[[ -f "${ENC}" ]] || { echo "Missing ${ENC}"; exit 1; }
+
+SBCTL_BIN="$(command -v sbctl 2>/dev/null || true)"
+if [[ -z "${SBCTL_BIN}" && -f "${SCRIPT_DIR}/sbctl.zst" ]]; then
+  SBCTL_BIN="/tmp/sbctl-rescue"
+  zstd -d -f -q "${SCRIPT_DIR}/sbctl.zst" -o "${SBCTL_BIN}"
+  chmod 0755 "${SBCTL_BIN}"
+fi
+[[ -n "${SBCTL_BIN}" ]] || {
+  echo "sbctl not found on live image. Mount your NVMe root at /mnt and run:"
+  echo "  arch-chroot /mnt sbctl reset"
+  exit 1
+}
+
+echo "Decrypting ${ENC} into /var/lib/sbctl (live RAM)…"
+mkdir -p /var/lib
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "${ENC}" | tar -C /var/lib -x
+
+echo "Current Secure Boot state:"
+"${SBCTL_BIN}" status || true
+echo
+echo "This will clear the Platform Key (PK) and return firmware to Setup Mode (SB OFF)."
+read -rp "Type RESET-PK to proceed: " ans
+[[ "${ans}" == "RESET-PK" ]] || { echo "Aborted."; exit 1; }
+
+"${SBCTL_BIN}" reset
+echo "PK cleared. Reboot and verify Secure Boot is OFF."
+RESCUE_EOF
+chmod 0755 "${MNT_ESP}/RESCUE-CLEAR-PK.sh" || true
+
+sync
+echo
+echo "Rescue USB ready (${signed_count} PE binaries signed & verified)."
+echo "IMPORTANT: AFTER enabling Secure Boot, boot-test this stick (Vol-Down + Power)"
+echo "to confirm it boots cleanly under Secure Boot before considering EAC live."

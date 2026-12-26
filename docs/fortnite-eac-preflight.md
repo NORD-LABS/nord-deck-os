@@ -60,20 +60,26 @@ Remaining:
 ## 3b. Secure Boot is firmware-global — why the deckify entry keeps booting
 
 SB rejects unsigned binaries firmware-wide, so after activation EVERY
-boot path must verify against db. The plan signs the normal chain with
-the sbctl keys (enrolled in db): firmware → our systemd-boot (sbctl
-signature) → deckify kernel (sbctl signature). It boots exactly as
-before. Epic's FAQ explicitly allows custom db keys for non-EAC boot
-entries; the well-known-key rule applies only to the boot session where
-a protected game runs (the EAC entry's chain is 100% CachyOS-signed),
-plus the rule that all enrolled MOKs be well-known — we enroll into db,
-not MOK, so this is satisfied.
+boot path must verify against `db`. Following CachyOS's official
+`eac-setup` design for `systemd-boot`, we deploy
+`systemd-boot-cachyos-signed` as the single front-end boot manager
+(signed by CachyOS EAC CA, NEVER re-signed with `sbctl`):
+- Normal boot: firmware → `systemd-bootx64.efi` (CachyOS EAC CA) →
+  `vmlinuz-linux-cachyos-deckify` (`sbctl` local key in `db`).
+- EAC boot: firmware → `systemd-bootx64.efi` (CachyOS EAC CA) →
+  `vmlinuz-linux-cachyos-eac` (CachyOS EAC CA).
+
+No chainloading is used (chainloading from an `sbctl`-signed loader
+fails CachyOS's PCR 7 verification). Epic's FAQ explicitly allows custom
+`db` keys for non-EAC boot entries; the well-known-key rule applies only
+to the boot session where a protected game runs, plus the rule that all
+enrolled MOKs be well-known — we enroll into `db`, not MOK.
 
 ## 4. Recovery procedure if Secure Boot fails
 
 Ordered by severity:
 
-1. **Normal rollback** (system boots): `sudo sbctl delete-keys` clears
+1. **Normal rollback** (system boots): `sudo sbctl reset` clears
    the PK → firmware re-enters Setup Mode → SB off → everything boots
    unsigned again. (The DeckSecureBoot project runs this enable/disable
    cycle routinely on LCD and OLED; its ISO exists precisely to make
@@ -98,8 +104,8 @@ Hardware recovery ladder for Jupiter (F7A0133), verified:
 
 | Level | Mechanism | Fixes locked SB? |
 |---|---|---|
-| Signed rescue USB (prepared BEFORE enrollment) | sbctl-signed boot chain on FAT media; boots under SB; runs sbctl/delete PK | ✅ primary tool |
-| `sbctl delete-keys` from any booting entry | PK cleared → Setup Mode → SB off | ✅ if something boots |
+| Signed rescue USB (prepared BEFORE enrollment) | sbctl-signed boot chain on FAT media; boots under SB; embeds `sbctl.zst` + `RESCUE-CLEAR-PK.sh` (`sbctl reset`) | ✅ primary tool |
+| `sbctl reset` from any booting entry | PK cleared → Setup Mode → SB off | ✅ if something boots |
 | Insyde Crisis Mode (Vol− + … + Power, F7ARecovery.fd on FAT32 USB) | reflashes BIOS **ROM part** — official Valve mechanism (evlaV jupiter-PKGBUILD) | ⚠️ does NOT clear NVRAM → does NOT clear SB keys |
 | h2offt full-chip flash with NVRAM overwrite (platform.ini protection off) | clears everything incl. PK — confirmed on Jupiter F7A0105 | ✅ but needs a SIGNED OS booting first (exit 167 on non-Valve kernels) |
 | SPI programmer (CH341A @1.8V / modded Pi Pico, battery disconnected) | direct chip write | ✅ ultimate floor, hands-on |
@@ -112,24 +118,30 @@ backups lost).
 ## 4c. Rescue USB — REQUIRED before enrollment (scripts/nord-eac-rescue-usb.sh)
 
 Prepared after `sbctl create-keys`, before `enroll-keys`:
-1. Write the NØRD live ISO to the Kingston stick.
-2. Mount its writable FAT32 ESP image; sbctl-sign systemd-boot, the
-   deckify kernel and initramfs chain on it with OUR keys.
-3. Reboot, enable nothing yet — after enrollment + SB on, TEST that
-   this USB still boots. Only then consider the setup live.
-The rescue USB also carries the encrypted sbctl key backup, so it can
-clear the PK by itself (sbctl delete-keys with the keys present).
+1. Write the NØRD live ISO to the USB stick (protected by `usb-exclude.list`
+   and USB-transport checks).
+2. Mount its writable FAT32 ESP partition; sign all `.efi` binaries and
+   the live kernel (`vmlinuz-linux-cachyos-deckify`) with `sbctl sign`
+   (NO `-s` flag, to avoid polluting `/var/lib/sbctl/files.json`) and
+   verify every signature with `sbverify`.
+3. Embed `sbctl-keys.tar.enc` (OpenSSL AES-256-CBC PBKDF2 encrypted
+   `/var/lib/sbctl`), `sbctl.zst` (~3.2 MiB compressed binary so offline
+   recovery works even if NVMe is dead), and `RESCUE-CLEAR-PK.sh`.
+4. Reboot, enable nothing yet — after enrollment + SB on, TEST that
+   this USB still boots (Vol-Down + Power). Only then consider the setup live.
 
 ## 4d. Private key storage — encrypted and redundant
 
 exFAT stores no permissions and the card travels: the sbctl backup must
-be ENCRYPTED. Plan: `tar -C /var/lib -c sbctl | age -p > sbctl-keys.tar.age`
-stored in three places: microSD backup card (in NORD-DECK-BACKUP/),
-this Mac's LUKS-encrypted home (~/nord-deck-os/secrets/ — gitignored),
+be ENCRYPTED using OpenSSL (installed on both the Deck and the live ISO,
+unlike `age`). Plan:
+`tar -C /var/lib -c sbctl | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out sbctl-keys.tar.enc`
+stored in three places: microSD backup card (in `NORD-DECK-BACKUP/`),
+this Mac's LUKS-encrypted home (`~/nord-deck-os/secrets/` — gitignored),
 and optionally your password manager. Plaintext keys never leave the
 Deck unencrypted.
 
-## 4e. sbctl delete-keys failure scenarios (and mitigations)
+## 4e. `sbctl reset` failure scenarios (and mitigations)
 
 - PK private key missing → delete refused by design → rescue USB /
   encrypted backup restores it. (Mitigation: 4d.)
@@ -177,19 +189,20 @@ Deck unencrypted.
 ## 6. Dual-boot plan (deckify / EAC) — prepared, NOT applied
 
 ```
-systemd-boot (ours, sbctl-signed)          ← default entry: NORD DECK OS
-  ├─ nord-deck.conf        → vmlinuz-linux-cachyos-deckify (sbctl-signed)
-  └─ "NORD DECK OS (EAC)"  → chainloads EFI/cachyos-eac/systemd-bootx64.efi
-                              (CachyOS-signed) → vmlinuz-linux-cachyos-eac
+systemd-boot-cachyos-signed (CachyOS EAC CA signature ONLY — never re-signed)
+  ├─ nord-deck.conf (DEFAULT)  → vmlinuz-linux-cachyos-deckify (sbctl-signed)
+  └─ nord-deck-eac.conf (EAC)  → vmlinuz-linux-cachyos-eac (CachyOS-signed)
+                                 + lockdown=integrity, BPF LSM, no kexec, IOMMU
 ```
 
-- Both kernels coexist in /usr/lib/modules; both initramfs built.
-- The EAC entry carries `lockdown=integrity` and kexec disabled; the
-  EAC session's whole chain is CachyOS-signed (well-known key).
-- Daily gaming/desktop = unchanged default entry. Fortnite = boot the
-  EAC entry (Vol-Down boot menu or systemd-boot menu).
-- Rollback = delete the EAC entry + `pacman -R` the EAC packages; SB
-  off = clear PK per §4.
+- Both kernels coexist in `/usr/lib/modules`; both initramfs built.
+- Enrollment uses `sbctl enroll-keys --microsoft --custom` (with
+  `CachyOS EAC CA` staged in `/var/lib/sbctl/keys/custom/db/`).
+- Daily gaming/desktop = unchanged default entry (`nord-deck.conf`).
+  Fortnite = boot `nord-deck-eac.conf` via the systemd-boot menu or
+  one-shot `sudo scripts/nord-eac-boot.sh`.
+- Rollback = `sudo scripts/nord-eac-rollback.sh` (or `--clear-keys` to
+  run `sbctl reset` and turn Secure Boot OFF). See `docs/reviews/eac-audit-2026-12-26.md`.
 
 ## 7. Backup verification — ✅ VERIFIED 2026-12-26
 

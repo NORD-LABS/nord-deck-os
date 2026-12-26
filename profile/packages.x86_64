@@ -111,6 +111,8 @@ testdisk
 tmux
 tpm2-tools
 tpm2-tss
+sbctl
+sbsigntools
 udftools
 usb_modeswitch
 usbmuxd

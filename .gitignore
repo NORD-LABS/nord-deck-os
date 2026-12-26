@@ -12,8 +12,11 @@ aur-builds/*/*/src/
 aur-builds/*/*.pkg.tar.*
 aur-builds/*/*-debug-*.pkg.tar.*
 
-# Runtime state
+# Runtime state & encrypted key backups (never commit secrets)
 usb-exclude.list.local
+secrets/
+*.tar.enc
+*.tar.age
 
 # OS noise
 .DS_Store
