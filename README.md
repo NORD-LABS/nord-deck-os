@@ -91,7 +91,7 @@ SteamOS is a fantastic console OS — right up until you want to **actually own 
 | **Package & Driver Freshness** | 🚀 **Rolling release** — latest Mesa/RADV, Vulkan, PipeWire, Wayland, and CLI/dev tooling | 📦 **Frozen snapshot (`holo`)** — lags behind upstream Linux graphics and tooling |
 | **Kernel** | ⚙️ **`linux-cachyos-deckify`** — modern CachyOS Handheld kernel with scheduler tuning + Valve EC/fan/panel patches built in | 🧩 **`linux-neptune`** — older Valve-maintained kernel branch |
 | **Gaming Ecosystem Out of the Box** | 🎯 Steam, Decky Loader, Heroic, Lutris, MangoHud, GameMode, Moonlight, Sunshine, ProtonUp-Qt, EmuDeck deps | 🎮 Steam + Discover/Flatpak (manual setup for most tools) |
-| **EAC Linux v2 / Fortnite Path** | 🧪 **Optional reversible dual-boot** (`linux-cachyos-eac` + Secure Boot) fully documented & scripted (no bypass) | ❌ No Secure Boot / no EAC Linux v2 path |
+| **NØRD SECURE BOOT (EAC Linux v2 / Fortnite)** | 🧪 **Optional reversible dual-boot** (`NORD SECURE BOOT`: `linux-cachyos-eac` + signed `systemd-boot` + AEAD rescue USB, [Final Gate](docs/reviews/nord-secure-boot-final-gate.md), no bypass) | ❌ No Secure Boot / no EAC Linux v2 path |
 | **Build & Recovery Transparency** | 🛠️ **100% open `archiso` recipe**, reproducible local builds, offline install cache, `ERASE-INTERNAL` guard & `nord-recovery` | 🧊 Opaque recovery image |
 | **Honest Trade-offs** | ⚠️ Alpha; no `steamos-manager` yet (use Gamescope limiter / `ryzenadj` / PowerTools); OLED is Phase 8 | ✅ Official Valve support; OLED, HDR & QAM TDP/BIOS UI out of the box |
 

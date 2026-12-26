@@ -1,7 +1,10 @@
-# EAC / Fortnite pre-flight report — NØRD DECK OS on Steam Deck LCD (Jupiter)
+# NØRD SECURE BOOT — EAC / Fortnite pre-flight report (NØRD DECK OS on Steam Deck LCD)
 
-Date: 2026-12-26. Nothing has been modified. This is the decision document
-before any UEFI/Secure Boot change.
+> **Module identity:** **NØRD SECURE BOOT** (`NORD SECURE BOOT`) — part of **NØRD DECK OS**.
+> For the final pre-activation gate audit and sequential deployment plan, see
+> `docs/reviews/nord-secure-boot-final-gate.md`.
+
+Date: 2026-12-26. This is the decision document before any UEFI/Secure Boot enrollment.
 
 ## 1. The exact procedure used by the successful Reddit user
 
