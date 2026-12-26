@@ -45,7 +45,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 keys="$tmp/gnupg"
 pacman-key --gpgdir "$keys" --init
-pacman-key --gpgdir "$keys" --populate archlinux omarchy
+pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos
 
 # Stage an offline package cache for nord-install: resolve the full
 # dependency closure against the profile's repos and hardlink matching

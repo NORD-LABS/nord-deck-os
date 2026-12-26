@@ -151,9 +151,10 @@ lutris
 moonlight-qt
 flatpak
 xorg-xwayland
-# Steam Deck kernel support (EC sensors, fan, battery charge limit via DKMS)
-linux-headers
-dkms
+# Steam Deck kernel: CachyOS deckify (Valve handheld patches built in:
+# EC sensors, fan, charge limit — replaces mainline+steamdeck-dkms)
+linux-cachyos-deckify
+linux-cachyos-deckify-headers
 # EmuDeck prerequisites (bash flatpak fuse2 git jq steam unzip zenity)
 fuse2
 jq
@@ -188,7 +189,6 @@ pciutils
 xdg-user-dirs
 
 # === From nord-local repo (AUR builds, see docs/driver-manifest.md) ===
-steamdeck-dkms
 steamdeck-dsp
 steam-powerbuttond-git
 jupiter-fan-control

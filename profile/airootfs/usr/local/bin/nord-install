@@ -105,11 +105,11 @@ if ls /opt/pkg-cache/*.pkg.tar.* >/dev/null 2>&1; then
   mkdir -p /mnt/var/cache/pacman/pkg
   cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
   pacstrap -K -C /etc/pacman.conf /mnt \
-    base linux linux-firmware amd-ucode
+    base linux-cachyos-deckify linux-firmware amd-ucode
 else
   echo "No local package cache found — online install."
   pacstrap -K -C /etc/pacman.conf /mnt \
-    base linux linux-firmware amd-ucode
+    base linux-cachyos-deckify linux-firmware amd-ucode
 fi
 
 # Full package set as defined by the ISO profile
@@ -121,7 +121,8 @@ genfstab -U /mnt >> /mnt/etc/fstab
 
 # Ensure a bootable initramfs in the target even if Omarchy's hardware
 # detector misbehaves during the pacstrap hooks on this machine.
-if [[ ! -e /mnt/boot/initramfs-linux.img ]]; then
+PKGBASE=linux-cachyos-deckify
+if [[ ! -e "/mnt/boot/initramfs-${PKGBASE}.img" ]]; then
   red "pacstrap did not produce an initramfs — retrying without Omarchy drop-ins…"
   mkdir -p /mnt/var/backups/omarchy-mkinitcpio.conf.d
   for f in 00-omarchy-hooks.conf omarchy_hooks.conf omarchy_mount_events.conf \
@@ -129,14 +130,14 @@ if [[ ! -e /mnt/boot/initramfs-linux.img ]]; then
     [[ -e "/mnt/etc/mkinitcpio.conf.d/${f}" ]] && \
       mv "/mnt/etc/mkinitcpio.conf.d/${f}" /mnt/var/backups/omarchy-mkinitcpio.conf.d/
   done
-  [[ -e /mnt/etc/mkinitcpio.d/linux.preset ]] || \
-    sed 's|%PKGBASE%|linux|g' /mnt/usr/share/mkinitcpio/hook.preset \
-      > /mnt/etc/mkinitcpio.d/linux.preset
-  if [[ ! -e /mnt/boot/vmlinuz-linux ]]; then
+  [[ -e "/mnt/etc/mkinitcpio.d/${PKGBASE}.preset" ]] || \
+    sed "s|%PKGBASE%|${PKGBASE}|g" /mnt/usr/share/mkinitcpio/hook.preset \
+      > "/mnt/etc/mkinitcpio.d/${PKGBASE}.preset"
+  if [[ ! -e "/mnt/boot/vmlinuz-${PKGBASE}" ]]; then
     kver="$(basename "$(echo /mnt/usr/lib/modules/*/)")"
-    install -Dm0644 "/mnt/usr/lib/modules/${kver}/vmlinuz" /mnt/boot/vmlinuz-linux
+    install -Dm0644 "/mnt/usr/lib/modules/${kver}/vmlinuz" "/mnt/boot/vmlinuz-${PKGBASE}"
   fi
-  arch-chroot /mnt /usr/bin/mkinitcpio -p linux
+  arch-chroot /mnt /usr/bin/mkinitcpio -p "${PKGBASE}"
 fi
 
 # --- 5. NØRD configuration ----------------------------------------------
@@ -205,16 +206,16 @@ editor no
 EOF
 cat > /mnt/boot/loader/entries/nord-deck.conf <<EOF
 title   NORD DECK OS
-linux   /vmlinuz-linux
+linux   /vmlinuz-linux-cachyos-deckify
 initrd  /amd-ucode.img
-initrd  /initramfs-linux.img
+initrd  /initramfs-linux-cachyos-deckify.img
 options root=UUID=${ROOTUUID} rootflags=subvol=@ rw quiet splash
 EOF
 cat > /mnt/boot/loader/entries/nord-deck-fallback.conf <<EOF
 title   NORD DECK OS (fallback initramfs)
-linux   /vmlinuz-linux
+linux   /vmlinuz-linux-cachyos-deckify
 initrd  /amd-ucode.img
-initrd  /initramfs-linux-fallback.img
+initrd  /initramfs-linux-cachyos-deckify-fallback.img
 options root=UUID=${ROOTUUID} rootflags=subvol=@ rw
 EOF
 

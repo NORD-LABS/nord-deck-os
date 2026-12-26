@@ -39,18 +39,20 @@ for f in \
 done
 
 # 3. Copy the kernel to /boot (the removed limine hook override normally
-#    does this), create the standard linux preset and build the initramfs
-#    with the archiso hooks.
+#    does this), create the standard preset and build the initramfs with
+#    the archiso hooks. The kernel is linux-cachyos-deckify (Valve
+#    handheld patches) since 2026-12-26.
+PKGBASE=linux-cachyos-deckify
 kver="$(basename "$(echo /usr/lib/modules/*/)")"
-install -Dm0644 "/usr/lib/modules/${kver}/vmlinuz" /boot/vmlinuz-linux
-if [[ ! -e /etc/mkinitcpio.d/linux.preset ]]; then
-  sed 's|%PKGBASE%|linux|g' /usr/share/mkinitcpio/hook.preset \
-    > /etc/mkinitcpio.d/linux.preset
+install -Dm0644 "/usr/lib/modules/${kver}/vmlinuz" "/boot/vmlinuz-${PKGBASE}"
+if [[ ! -e "/etc/mkinitcpio.d/${PKGBASE}.preset" ]]; then
+  sed "s|%PKGBASE%|${PKGBASE}|g" /usr/share/mkinitcpio/hook.preset \
+    > "/etc/mkinitcpio.d/${PKGBASE}.preset"
 fi
 # NOTE: limine-mkinitcpio-hook shadows mkinitcpio with a wrapper at
 # /usr/local/bin/mkinitcpio that calls limine-update (fails: no ESP in
 # the build chroot). Call the real mkinitcpio directly.
-/usr/bin/mkinitcpio -p linux
+/usr/bin/mkinitcpio -p "${PKGBASE}"
 
 # 5. Mask Omarchy splash units that bind to a display manager — there is
 #    none in the live environment, and Plymouth is already masked.

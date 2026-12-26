@@ -7,7 +7,7 @@ the functional manifest.
 
 | Package | Role |
 |---|---|
-| linux, linux-headers | Kernel (mainline) + headers for DKMS |
+| linux-cachyos-deckify, -headers | CachyOS Handheld kernel (Valve patches: EC, fan, charge limit, panel) |
 | linux-firmware | Firmware blobs (amdgpu, rtw88, BT, sof) |
 | amd-ucode | CPU microcode |
 | mesa, lib32-mesa | OpenGL + VA-API (radeonsi, Van Gogh) |
@@ -40,7 +40,6 @@ the functional manifest.
 
 | Package | Upstream | Role |
 |---|---|---|
-| steamdeck-dkms | evlaV/linux-integration | EC sensors, fan sysfs, charge limit |
 | steamdeck-dsp | evlaV/valve-hardware-audio-processing | Speaker/mic DSP + UCM |
 | steam-powerbuttond-git | ShadowBlip/steam-powerbuttond | Short-press suspend in Gaming Mode |
 | jupiter-fan-control | evlaV/jupiter-fan-support | Fan curve daemon |
