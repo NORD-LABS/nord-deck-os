@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — Desktop Mode session (Omarchy / Hyprland via UWSM)
+set -u
+exec uwsm start hyprland-uwsm.desktop

@@ -1,0 +1,19 @@
+
+  NØRD DECK OS — Omarchy-based gaming Linux for the Steam Deck LCD.
+
+  Boot entries:
+    * NORD DECK OS (UEFI)            — live rescue/install environment
+    * NORD DECK OS Gaming Mode       — live test of the Gamescope session
+    * Memtest86+                     — memory diagnostics
+
+  Useful commands in the live environment:
+    nord-install          guided installer (microSD blocked; NVMe needs
+                          explicit ERASE-INTERNAL confirmation)
+    nord-recovery         recovery menu (chroot, bootloader repair, backups)
+    Installation_guide    upstream Arch install reference
+
+  For Wi-Fi, authenticate with iwctl(1).
+  Ethernet and WLAN interfaces using DHCP should work automatically.
+
+  Full docs live in /usr/share/nord/docs/ on this medium.
+

@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — guided installer
+#
+# Safety model:
+#  - NEVER touches the internal NVMe unless the user explicitly picks it.
+#  - Default target is the microSD card, so SteamOS stays intact.
+#  - Every destructive step requires typing an explicit confirmation.
+set -euo pipefail
+
+red()    { printf '\033[31m%s\033[0m\n' "$*"; }
+green()  { printf '\033[32m%s\033[0m\n' "$*"; }
+bold()   { printf '\033[1m%s\033[0m\n' "$*"; }
+
+die() { red "ERROR: $*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "run as root (the live environment logs in as root)"
+
+echo
+bold "NØRD DECK OS — guided installer"
+echo "──────────────────────────────────────────────"
+
+# --- 1. Hardware sanity check ------------------------------------------
+PRODUCT="$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)"
+VENDOR="$(cat /sys/class/dmi/id/board_vendor 2>/dev/null || echo unknown)"
+echo "DMI: vendor='${VENDOR}' product='${PRODUCT}'"
+if [[ "${PRODUCT}" != "Jupiter" && "${PRODUCT}" != "Galileo" ]]; then
+  red "WARNING: this does not look like a Steam Deck (expected Jupiter/Galileo)."
+  read -rp "Continue anyway? [y/N] " ans
+  [[ "${ans}" =~ ^[yY]$ ]] || exit 1
+fi
+
+# --- 2. Target selection ------------------------------------------------
+echo
+bold "Detected block devices:"
+lsblk -d -o NAME,PATH,MODEL,SIZE,TRAN,TYPE | grep -v loop
+
+echo
+echo "Safety policy:"
+echo "  * microSD devices (/dev/mmcblk*) are HARD-BLOCKED — the user's"
+echo "    256 GB microSD is reserved for backups/restoration."
+echo "  * The install target is the internal 1 TB NVMe (/dev/nvme0n1)."
+echo "    Choosing it ERASES SteamOS and requires explicit confirmation."
+echo
+read -rp "Install target (whole disk path, e.g. /dev/nvme0n1): " TARGET
+[[ -b "${TARGET}" ]] || die "${TARGET} is not a block device"
+
+case "${TARGET}" in
+  /dev/mmcblk*)
+    die "microSD devices are blocked as install targets (reserved for backups)."
+    ;;
+  /dev/nvme0n1*)
+    red "You selected the INTERNAL NVMe — this will ERASE SteamOS on it."
+    echo "Make sure you have completed the backup plan in docs/backup-migration.md."
+    read -rp "Type ERASE-INTERNAL to proceed: " phrase
+    [[ "${phrase}" == "ERASE-INTERNAL" ]] || die "aborted"
+    ;;
+  *)
+    red "This will ERASE ALL DATA on ${TARGET}."
+    read -rp "Type ERASE to proceed: " phrase
+    [[ "${phrase}" == "ERASE" ]] || die "aborted"
+    ;;
+esac
+
+# --- 3. Partitioning ----------------------------------------------------
+echo
+bold "Partitioning ${TARGET} (ESP 512 MiB + btrfs root)…"
+wipefs -a "${TARGET}"
+sgdisk -Z "${TARGET}"
+sgdisk -n 1:0:+512M -t 1:ef00 -c 1:"EFI" "${TARGET}"
+sgdisk -n 2:0:0      -t 2:8305 -c 2:"NORD" "${TARGET}"
+partprobe "${TARGET}"
+sleep 2
+
+if [[ "${TARGET}" =~ (nvme|mmcblk) ]]; then P="p"; else P=""; fi
+ESP="${TARGET}${P}1"
+ROOT="${TARGET}${P}2"
+
+mkfs.vfat -F32 -n NORDEFI "${ESP}"
+mkfs.btrfs -f -L nord-root "${ROOT}"
+mount "${ROOT}" /mnt
+btrfs subvolume create /mnt/@
+btrfs subvolume create /mnt/@home
+btrfs subvolume create /mnt/@snapshots
+umount /mnt
+mount -o subvol=@,noatime,compress=zstd "${ROOT}" /mnt
+mkdir -p /mnt/home /mnt/.snapshots /mnt/boot
+mount -o subvol=@home,noatime,compress=zstd "${ROOT}" /mnt/home
+mount "${ESP}" /mnt/boot
+
+# --- 4. Install packages ------------------------------------------------
+echo
+bold "Installing base system…"
+
+# limine-mkinitcpio-hook (pulled in by omarchy) needs an ESP path during
+# pacstrap kernel installation; our ESP is mounted at /mnt/boot.
+mkdir -p /mnt/etc/default
+printf 'ESP_PATH=/boot\n' > /mnt/etc/default/limine
+# Restore Omarchy's mkinitcpio drop-ins for the installed system
+# (the live ISO moved them aside to build its own archiso initramfs).
+mkdir -p /mnt/etc/mkinitcpio.conf.d
+cp -a /var/backups/omarchy-mkinitcpio.conf.d/. /mnt/etc/mkinitcpio.conf.d/ 2>/dev/null || true
+if ls /var/cache/pacman/pkg/*.pkg.tar.* >/dev/null 2>&1; then
+  green "Offline mode: using the package cache shipped on this ISO."
+  mkdir -p /mnt/var/cache/pacman/pkg
+  cp -n /var/cache/pacman/pkg/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
+  pacstrap -K -C /etc/pacman.conf /mnt \
+    base linux linux-firmware amd-ucode
+else
+  echo "No local package cache found — online install."
+  pacstrap -K -C /etc/pacman.conf /mnt \
+    base linux linux-firmware amd-ucode
+fi
+
+# Full package set as defined by the ISO profile
+mapfile -t PKGS < <(grep -vE '^\s*(#|$)' /usr/share/nord/packages.x86_64)
+pacstrap -K -C /etc/pacman.conf /mnt "${PKGS[@]}" || \
+  red "Some packages failed — check the log and rerun the pacstrap step."
+
+genfstab -U /mnt >> /mnt/etc/fstab
+
+# Ensure a bootable initramfs in the target even if Omarchy's hardware
+# detector misbehaves during the pacstrap hooks on this machine.
+if [[ ! -e /mnt/boot/initramfs-linux.img ]]; then
+  red "pacstrap did not produce an initramfs — retrying without Omarchy drop-ins…"
+  mkdir -p /mnt/var/backups/omarchy-mkinitcpio.conf.d
+  for f in 00-omarchy-hooks.conf omarchy_hooks.conf omarchy_mount_events.conf \
+           omarchy_vconsole.conf i2c_hid_of_module.conf thunderbolt_module.conf; do
+    [[ -e "/mnt/etc/mkinitcpio.conf.d/${f}" ]] && \
+      mv "/mnt/etc/mkinitcpio.conf.d/${f}" /mnt/var/backups/omarchy-mkinitcpio.conf.d/
+  done
+  [[ -e /mnt/etc/mkinitcpio.d/linux.preset ]] || \
+    sed 's|%PKGBASE%|linux|g' /mnt/usr/share/mkinitcpio/hook.preset \
+      > /mnt/etc/mkinitcpio.d/linux.preset
+  if [[ ! -e /mnt/boot/vmlinuz-linux ]]; then
+    kver="$(basename "$(echo /mnt/usr/lib/modules/*/)")"
+    install -Dm0644 "/mnt/usr/lib/modules/${kver}/vmlinuz" /mnt/boot/vmlinuz-linux
+  fi
+  arch-chroot /mnt /usr/bin/mkinitcpio -p linux
+fi
+
+# --- 5. NØRD configuration ----------------------------------------------
+bold "Applying NØRD DECK OS configuration…"
+for path in \
+  /etc/nord \
+  /etc/greetd \
+  /etc/sysusers.d/90-nord.conf \
+  /etc/tmpfiles.d/90-nord.conf \
+  /etc/sysctl.d/80-gaming.conf \
+  /etc/udev/rules.d/99-steamdeck.rules \
+  /etc/systemd/system/nord-firstboot.service \
+  /etc/systemd/system/nord-gaming-live.service \
+  /usr/local/bin/nord-gaming-session \
+  /usr/local/bin/nord-desktop-session \
+  /usr/local/bin/nord-session-launcher \
+  /usr/local/bin/nord-session-select \
+  /usr/local/bin/nord-firstboot \
+  /usr/local/bin/nord-recovery \
+  /usr/share/wayland-sessions/nord-gaming.desktop \
+  /usr/share/wayland-sessions/nord-desktop.desktop \
+  /usr/share/nord \
+  /opt/nord-local-repo; do
+  [[ -e "${path}" ]] || continue
+  dest="/mnt${path}"
+  mkdir -p "$(dirname "${dest}")"
+  cp -a "${path}" "${dest}"
+done
+chmod 0755 /mnt/usr/local/bin/nord-*
+
+arch-chroot /mnt bash -e <<'CHROOT'
+# Point the local package repo at the copy shipped with the install
+sed -i 's|^Server = file:///home/theodorebeaupre/nord-deck-os/local-repo|Server = file:///opt/nord-local-repo|' /etc/pacman.conf
+systemctl enable greetd.service
+systemctl enable nord-firstboot.service
+systemctl enable steam-powerbuttond.service
+systemctl enable NetworkManager.service
+systemctl disable systemd-networkd.service systemd-resolved.service 2>/dev/null || true
+systemctl enable bluetooth.service
+systemctl enable fstrim.timer
+rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+useradd -m -G wheel,video,audio,input,seat -s /usr/bin/bash deck 2>/dev/null || true
+CHROOT
+
+echo
+bold "Set a password for the 'deck' user:"
+while ! arch-chroot /mnt passwd deck; do :; done
+
+# --- 6. Bootloader ------------------------------------------------------
+bold "Installing systemd-boot…"
+arch-chroot /mnt bootctl install
+ROOTUUID="$(blkid -s UUID -o value "${ROOT}")"
+cat > /mnt/boot/loader/loader.conf <<'EOF'
+default nord-deck.conf
+timeout 4
+console-mode max
+editor no
+EOF
+cat > /mnt/boot/loader/entries/nord-deck.conf <<EOF
+title   NORD DECK OS
+linux   /vmlinuz-linux
+initrd  /amd-ucode.img
+initrd  /initramfs-linux.img
+options root=UUID=${ROOTUUID} rootflags=subvol=@ rw quiet splash
+EOF
+cat > /mnt/boot/loader/entries/nord-deck-fallback.conf <<EOF
+title   NORD DECK OS (fallback initramfs)
+linux   /vmlinuz-linux
+initrd  /amd-ucode.img
+initrd  /initramfs-linux-fallback.img
+options root=UUID=${ROOTUUID} rootflags=subvol=@ rw
+EOF
+
+umount -R /mnt
+echo
+green "Installation complete."
+echo "Remove the USB medium and reboot. SteamOS on the internal drive"
+echo "is untouched unless you explicitly chose to erase it."

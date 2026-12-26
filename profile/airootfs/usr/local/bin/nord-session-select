@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — switch between Gaming Mode and Desktop Mode.
+# Usage: nord-session-select gaming|desktop
+# Mirrors the role of steamos-session-select on SteamOS.
+set -euo pipefail
+
+target="${1:-}"
+if [[ "${target}" != "gaming" && "${target}" != "desktop" ]]; then
+  echo "usage: nord-session-select gaming|desktop" >&2
+  exit 2
+fi
+
+echo "session=${target}" | sudo tee /etc/nord/session.conf >/dev/null
+
+# Restart the display manager so the new session is picked up.
+sudo systemctl restart greetd.service 2>/dev/null \
+  || sudo systemctl restart systemd-logind.service

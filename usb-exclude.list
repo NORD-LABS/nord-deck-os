@@ -1,0 +1,5 @@
+# Devices that scripts/write-usb.sh must NEVER write, matched as a
+# substring of /dev/disk/by-id/usb-* names. One pattern per line.
+#
+# User's external Unreal Engine SSD (Crucial P3 1TB, USB):
+CT1000P3_10SSD8_152D05830389

@@ -1,0 +1,13 @@
+[Unit]
+Description=NORD DECK OS first-boot setup
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/nord/firstboot.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nord-firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

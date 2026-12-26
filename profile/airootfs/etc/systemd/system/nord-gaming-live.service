@@ -1,0 +1,13 @@
+[Unit]
+Description=NORD Gaming Mode live environment test
+ConditionKernelCommandLine=nord.gaming=1
+After=systemd-user-sessions.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemctl start greetd.service
+
+[Install]
+WantedBy=multi-user.target

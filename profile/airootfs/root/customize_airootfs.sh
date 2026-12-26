@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — post-pacstrap fixes (runs inside the build chroot).
+#
+# Problem: Omarchy pulls in limine-mkinitcpio-hook, which OVERRIDES the
+# standard 90-mkinitcpio-install pacman hook with a variant that requires
+# a mounted FAT32 ESP (/etc/default/limine ESP_PATH). Inside the archiso
+# build chroot there is no ESP, so the hook fails and no initramfs is
+# produced. Omarchy's own mkinitcpio drop-ins also run a hardware
+# detector that must not interfere with the ISO's archiso hook set.
+set -euo pipefail
+
+# 1. Remove limine-mkinitcpio-hook's override of the standard mkinitcpio
+#    install hook; mask the Omarchy/limine hooks that require an ESP or a
+#    snapper daemon, so they stay inert in the live environment.
+rm -f /etc/pacman.d/hooks/90-mkinitcpio-install.hook
+for hook in \
+  91-omarchy-initcpio-rebuild.hook \
+  90-omarchy-boot-splash.hook \
+  80-limine-efi-deploy.hook \
+  10-limine-snapper-lock.hook \
+  60-limine-mkinitcpio-remove-pre.hook \
+  90-limine-mkinitcpio-remove-post.hook; do
+  ln -sf /dev/null "/etc/pacman.d/hooks/${hook}"
+done
+
+# 2. Move Omarchy's mkinitcpio drop-ins aside: the live ISO builds its
+#    initramfs with the archiso hook set (etc/mkinitcpio.conf.d/archiso.conf).
+#    nord-install restores these on installed systems.
+mkdir -p /var/backups/omarchy-mkinitcpio.conf.d
+for f in \
+  00-omarchy-hooks.conf \
+  omarchy_hooks.conf \
+  omarchy_mount_events.conf \
+  omarchy_vconsole.conf \
+  i2c_hid_of_module.conf \
+  thunderbolt_module.conf; do
+  [[ -e "/etc/mkinitcpio.conf.d/${f}" ]] && \
+    mv "/etc/mkinitcpio.conf.d/${f}" /var/backups/omarchy-mkinitcpio.conf.d/
+done
+
+# 3. Copy the kernel to /boot (the removed limine hook override normally
+#    does this), create the standard linux preset and build the initramfs
+#    with the archiso hooks.
+kver="$(basename "$(echo /usr/lib/modules/*/)")"
+install -Dm0644 "/usr/lib/modules/${kver}/vmlinuz" /boot/vmlinuz-linux
+if [[ ! -e /etc/mkinitcpio.d/linux.preset ]]; then
+  sed 's|%PKGBASE%|linux|g' /usr/share/mkinitcpio/hook.preset \
+    > /etc/mkinitcpio.d/linux.preset
+fi
+# NOTE: limine-mkinitcpio-hook shadows mkinitcpio with a wrapper at
+# /usr/local/bin/mkinitcpio that calls limine-update (fails: no ESP in
+# the build chroot). Call the real mkinitcpio directly.
+/usr/bin/mkinitcpio -p linux
+
+echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
+
+# 4. Brand the live environment as NØRD DECK OS (os-release is shipped by
+#    the omarchy/filesystem packages and would otherwise read "Omarchy").
+if [[ -e /usr/lib/os-release ]]; then
+  sed -i \
+    -e 's|^NAME=.*|NAME="NORD DECK OS"|' \
+    -e 's|^PRETTY_NAME=.*|PRETTY_NAME="NØRD DECK OS"|' \
+    -e 's|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION="NØRD DECK OS"|' \
+    /usr/lib/os-release
+fi
+[[ -e /etc/os-release ]] || ln -sf ../usr/lib/os-release /etc/os-release

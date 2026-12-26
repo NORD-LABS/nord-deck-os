@@ -1,0 +1,46 @@
+name: Bug report
+description: Something is broken in NØRD DECK OS
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Build version / date
+      description: ISO version or build date (out/ filename or logs/)
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Hardware
+      options:
+        - Steam Deck LCD (Aerith)
+        - Steam Deck OLED (Galileo)
+        - QEMU/VM
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where does it happen?
+      options:
+        - Gaming Mode (Gamescope session)
+        - Desktop Mode (Omarchy/Hyprland)
+        - Installer / live environment
+        - ISO build
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Expected vs actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: journalctl -b, build log, or installer output.
+      render: shell

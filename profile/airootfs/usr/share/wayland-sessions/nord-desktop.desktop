@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=NORD Desktop (Omarchy)
+Comment=Omarchy Hyprland desktop session
+Exec=/usr/local/bin/nord-desktop-session
+Type=Application
+DesktopNames=Hyprland
+Keywords=tiling;wayland;compositor;

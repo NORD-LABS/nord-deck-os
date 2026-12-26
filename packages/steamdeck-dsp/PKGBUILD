@@ -1,0 +1,42 @@
+# Maintainer: L1bT0rch <L1bT0rch@proton.me>
+# Contributor: Ethan Geller (ethang@valvesoftware.com)
+
+pkgname=steamdeck-dsp
+_srctag=1.03
+pkgver=${_srctag#galileo-}
+pkgrel=5
+arch=(x86_64)
+url="https://github.com/evlav/valve-hardware-audio-processing"
+pkgdesc="Steamdeck Audio Processing"
+license=('GPL-2.0-or-later')
+depends=('pipewire' 'pipewire-audio' 'noisetorch')
+makedepends=('git' 'faust' 'ladspa' 'lv2' 'boost' 'linux-api-headers' 'qt5-base')
+install="${pkgname}.install"
+source=("git+https://github.com/evlav/valve-hardware-audio-processing.git#tag=$_srctag")
+sha512sums=('SKIP')
+
+build() {
+  cd valve-hardware-audio-processing
+  make FAUSTINC="/usr/include/faust"  FAUSTLIB="/usr/share/faust"
+}
+
+package() {
+  cd valve-hardware-audio-processing
+  make DEST_DIR="$pkgdir/" install
+
+  # NØRD DECK OS: avoid conflict with omarchy-settings, which owns
+  # /etc/wireplumber as a real directory. Instead of shipping the
+  # /etc/wireplumber -> /run/wireplumber symlink, make the hwconfig
+  # script write the valve hardware profile directly into
+  # /etc/wireplumber (merging with other drop-ins).
+  rm -f "$pkgdir/etc/wireplumber"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/etc" 2>/dev/null || true
+  sed -i \
+    -e 's|runconf=/run/wireplumber|runconf=/etc/wireplumber|' \
+    -e 's|rm -rf \$runconf$|rm -rf $runconf/bluetooth.lua.d $runconf/main.lua.d $runconf/policy.lua.d $runconf/wireplumber.conf.d|' \
+    "$pkgdir/usr/share/wireplumber/hardware-profiles/wireplumber-hwconfig"
+  sed -i \
+    -e 's|runconf=/run/pipewire|runconf=/etc/pipewire|' \
+    -e 's|rm -rf \$runconf$|rm -rf $runconf/client.conf.d $runconf/client-rt.conf.d $runconf/filter-chain.conf.d $runconf/jack.conf.d $runconf/minimal.conf.d $runconf/pipewire.conf.d $runconf/pipewire-pulse.conf.d|' \
+    "$pkgdir/usr/share/pipewire/hardware-profiles/pipewire-hwconfig"
+}

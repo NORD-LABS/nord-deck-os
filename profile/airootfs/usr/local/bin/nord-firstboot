@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — first-boot setup for installed systems.
+# Runs once after installation (network required for the optional parts).
+set -uo pipefail
+
+STAMP=/var/lib/nord/firstboot.done
+[[ -f "${STAMP}" ]] && exit 0
+mkdir -p /var/lib/nord
+
+echo "[nord-firstboot] Adding Flathub remote…"
+flatpak remote-add --if-not-exists flathub \
+  https://dl.flathub.org/repo/flathub.flatpakrepo || true
+
+# ProtonUp-Qt (GE-Proton manager) via Flatpak — the AUR package's
+# python-vdf/python-steam dependency chain is broken upstream (2026-12).
+flatpak install -y --noninteractive flathub net.davidotek.pupgui2 || true
+
+# Decky Loader: official installer, fetched at first boot rather than
+# vendored, so the Deck always gets a release matching its Steam client.
+if [[ ! -x /usr/bin/decky-loader ]] && [[ ! -f /home/deck/homebrew/services/PluginLoader ]]; then
+  echo "[nord-firstboot] Installing Decky Loader (official installer)…"
+  sudo -u deck bash -c '
+    cd /home/deck || exit 0
+    curl -fsSL https://decky.gg/download -o /tmp/decky-install.sh \
+      && chmod +x /tmp/decky-install.sh \
+      && /tmp/decky-install.sh || true
+  ' || true
+fi
+
+touch "${STAMP}"
+echo "[nord-firstboot] Done."

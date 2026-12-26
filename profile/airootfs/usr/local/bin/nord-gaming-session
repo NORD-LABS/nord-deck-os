@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — Gaming Mode session
+# Reproduces the SteamOS "Gaming Mode" experience: official Steam client
+# running the full gamepad UI inside a dedicated Gamescope instance.
+set -u
+
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=gamescope
+export XDG_CURRENT_DESKTOP=gamescope
+
+# Steam Deck panel: 1280x800 @ 60 Hz (portrait-native, gamescope rotates)
+RES_W="${NORD_RES_W:-1280}"
+RES_H="${NORD_RES_H:-800}"
+REFRESH="${NORD_REFRESH:-60}"
+
+# Steam client flags: full gamepad UI with the SteamOS chrome.
+STEAM_ARGS=(
+  -gamepadui
+  -steamdeck
+  -steamos3
+)
+
+# Gamescope compositor flags modelled on Valve's own session
+# (gamescope-session / jupiter): embedded fullscreen session,
+# adaptive sync where available, force the Deck's panel geometry.
+GAMESCOPE_ARGS=(
+  -W "${RES_W}"
+  -H "${RES_H}"
+  -w "${RES_W}"
+  -h "${RES_H}"
+  -r "${REFRESH}"
+  -e                       # enable Steam integration (steamenv hooks)
+  --xwayland-count 2
+  --force-grab-cursor
+  --hide-cursor-delay 3000
+  --fade-out-duration 200
+  --generate-drm-mode fixed
+  --force-orientation left  # Deck panel is physically portrait
+)
+
+export MANGOHUD="${MANGOHUD:-0}"
+export ENABLE_GAMESCOPE_WSI=1
+export DXVK_HDR="${DXVK_HDR:-0}"
+
+exec dbus-run-session -- gamescope "${GAMESCOPE_ARGS[@]}" -- \
+  steam "${STEAM_ARGS[@]}"

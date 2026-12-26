@@ -1,0 +1,70 @@
+name: ISO build
+
+# Full ISO builds are resource-heavy (~2 GB of package downloads, ~7 GB
+# output, 20–60 min). They run on demand, not on every push.
+# GitHub-hosted runner limits checked 2026-12: ~14 GB RAM, ~14 GB SSD
+# (public repos), artifacts up to 2 GB per file / unlimited total with
+# retention costs. A full ISO (~3–4 GB) fits as a single artifact but
+# release assets are capped at 2 GB/file — use a mirror for public ISO
+# distribution if the image exceeds that.
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create a draft release with artifacts'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arch container tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+
+      - name: Build ISO in Arch container
+        run: |
+          docker run --privileged --rm \
+            -v "$PWD":/src -w /src \
+            archlinux:latest \
+            bash -c '
+              set -e
+              pacman -Syu --noconfirm --needed archiso git base-devel
+              # Local packages (packages/*/PKGBUILD) are built inside the
+              # container into local-repo/ before the ISO build.
+              ./scripts/ci-build-local-repo.sh
+              ./scripts/build.sh
+            '
+
+      - name: Generate SBOM (package manifest)
+        run: |
+          cp profile/packages.x86_64 SBOM.txt
+          sort -o SBOM.txt SBOM.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nord-deck-os-iso
+          path: |
+            out/*.iso
+            out/SHA256SUMS
+            SBOM.txt
+          retention-days: 14
+
+      - name: Draft release
+        if: inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            out/*.iso
+            out/SHA256SUMS
+            SBOM.txt
+          generate_release_notes: true

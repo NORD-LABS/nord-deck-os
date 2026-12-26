@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: ShellCheck + bash syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Bash syntax check (all scripts)
+        run: |
+          set -e
+          while IFS= read -r f; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done < <(git ls-files '*.sh' '*.bash' \
+                   'profile/airootfs/usr/local/bin/nord-*' \
+                   'profile/airootfs/root/customize_airootfs.sh')
+
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          git ls-files '*.sh' '*.bash' \
+            'profile/airootfs/usr/local/bin/nord-*' \
+            'profile/airootfs/root/customize_airootfs.sh' \
+            | xargs shellcheck -S warning
+
+  validate:
+    name: Profile validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate profile + package manifest
+        run: ./tests/validate-profile.sh
+
+      - name: Validate SVG assets parse
+        run: |
+          python3 - <<'EOF'
+          import glob, xml.etree.ElementTree as ET, sys
+          bad = []
+          for f in glob.glob('assets/**/*.svg', recursive=True):
+              try:
+                  ET.parse(f)
+                  print('ok', f)
+              except Exception as e:
+                  bad.append((f, e))
+          sys.exit(1 if bad else 0)
+          EOF

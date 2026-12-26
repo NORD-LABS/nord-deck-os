@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# NØRD DECK OS — session launcher
+# Reads /etc/nord/session.conf and starts Gaming Mode or Desktop Mode.
+set -euo pipefail
+
+session="$(sed -n 's/^session=\(.*\)/\1/p' /etc/nord/session.conf 2>/dev/null || echo gaming)"
+
+case "${session}" in
+  desktop)
+    exec /usr/local/bin/nord-desktop-session
+    ;;
+  *)
+    exec /usr/local/bin/nord-gaming-session
+    ;;
+esac

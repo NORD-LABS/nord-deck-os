@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=NORD Gaming Mode
+Comment=Steam Gaming Mode (Gamescope)
+Exec=/usr/local/bin/nord-gaming-session
+Type=Application
+DesktopNames=gamescope
+Keywords=gaming;steam;gamescope;
