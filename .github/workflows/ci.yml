@@ -58,3 +58,34 @@ jobs:
                   bad.append((f, e))
           sys.exit(1 if bad else 0)
           EOF
+
+  eac-crypto-guard:
+    name: EAC AEAD crypto & signature guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install crypto and PE signing tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age gnupg sbsigntool systemd-boot-efi
+
+      - name: Run AEAD tamper & post-upgrade guard tests
+        run: ./tests/test-eac-crypto-and-guard.sh
+
+  eac-qemu-ovmf-tpm:
+    name: EAC QEMU OVMF Secure Boot + swtpm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run full 6-phase OVMF Secure Boot + swtpm test in Arch container
+        run: |
+          docker run --rm -v "$PWD":/src -w /src archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm --needed \
+              qemu-system-x86-headless edk2-ovmf swtpm sbctl sbsigntools \
+              age gnupg mtools util-linux cpio gzip busybox linux python
+            ./tests/test-eac-qemu-ovmf.sh
+          '

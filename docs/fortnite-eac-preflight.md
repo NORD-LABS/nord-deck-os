@@ -124,22 +124,24 @@ Prepared after `sbctl create-keys`, before `enroll-keys`:
    the live kernel (`vmlinuz-linux-cachyos-deckify`) with `sbctl sign`
    (NO `-s` flag, to avoid polluting `/var/lib/sbctl/files.json`) and
    verify every signature with `sbverify`.
-3. Embed `sbctl-keys.tar.enc` (OpenSSL AES-256-CBC PBKDF2 encrypted
-   `/var/lib/sbctl`), `sbctl.zst` (~3.2 MiB compressed binary so offline
-   recovery works even if NVMe is dead), and `RESCUE-CLEAR-PK.sh`.
+3. Embed `sbctl-keys.tar.age` (`age` AEAD ChaCha20-Poly1305 + scrypt,
+   or `sbctl-keys.tar.gpg` AES-256 AEAD OCB fallback), `sbctl.zst`
+   (~3.2 MiB compressed binary so offline recovery works even if NVMe
+   is dead), `age.zst` when using `age`, and `RESCUE-CLEAR-PK.sh`.
 4. Reboot, enable nothing yet — after enrollment + SB on, TEST that
    this USB still boots (Vol-Down + Power). Only then consider the setup live.
 
-## 4d. Private key storage — encrypted and redundant
+## 4d. Private key storage — authenticated encryption (AEAD) and redundant
 
 exFAT stores no permissions and the card travels: the sbctl backup must
-be ENCRYPTED using OpenSSL (installed on both the Deck and the live ISO,
-unlike `age`). Plan:
-`tar -C /var/lib -c sbctl | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out sbctl-keys.tar.enc`
-stored in three places: microSD backup card (in `NORD-DECK-BACKUP/`),
-this Mac's LUKS-encrypted home (`~/nord-deck-os/secrets/` — gitignored),
-and optionally your password manager. Plaintext keys never leave the
-Deck unencrypted.
+use **authenticated encryption (AEAD)** so silent corruption or tampering
+is cryptographically rejected. Plan:
+`tar -C /var/lib -c sbctl | age -p -o sbctl-keys.tar.age`
+(with `gpg --symmetric --cipher-algo AES256 --aead-algo OCB` as the
+offline AEAD fallback if `age` is unavailable), stored in three places:
+microSD backup card (in `NORD-DECK-BACKUP/`), this Mac's LUKS-encrypted
+home (`~/nord-deck-os/secrets/` — gitignored), and optionally your
+password manager. Plaintext keys never leave the Deck unencrypted.
 
 ## 4e. `sbctl reset` failure scenarios (and mitigations)
 
@@ -202,7 +204,11 @@ systemd-boot-cachyos-signed (CachyOS EAC CA signature ONLY — never re-signed)
   Fortnite = boot `nord-deck-eac.conf` via the systemd-boot menu or
   one-shot `sudo scripts/nord-eac-boot.sh`.
 - Rollback = `sudo scripts/nord-eac-rollback.sh` (or `--clear-keys` to
-  run `sbctl reset` and turn Secure Boot OFF). See `docs/reviews/eac-audit-2026-12-26.md`.
+  run `sbctl reset` and turn Secure Boot OFF).
+- Upgrade safety = `zzz-nord-eac-guard.hook` (`/usr/local/bin/nord-eac-verify-signatures`)
+  + `systemd-boot-update.service` verify signatures after every kernel/loader
+  upgrade. See `docs/reviews/eac-audit-2026-12-26.md` and
+  `docs/reviews/eac-qemu-validation-2026-12-26.md`.
 
 ## 7. Backup verification — ✅ VERIFIED 2026-12-26
 

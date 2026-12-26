@@ -24,7 +24,9 @@ SDBOOT_UNSIGNED="/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
 SBCTL_CUSTOM_DB_DIR="/var/lib/sbctl/keys/custom/db"
 SBCTL_DB_CERT="/var/lib/sbctl/keys/db/db.pem"
 EFI_GLOBAL="8be4df61-93ca-11d2-aa0d-00e098032b8c"
-BACKUP_ENC="/var/backups/sbctl-keys.tar.enc"
+BACKUP_DIR="/var/backups"
+BACKUP_PATH=""
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Official CachyOS EAC Linux v2 kernel parameters (from CachyOS/CachyOS-Settings eac-setup).
 # intel_iommu=on is added only on GenuineIntel CPUs; Steam Deck (AMD Van Gogh) uses AMD-Vi.
@@ -84,7 +86,7 @@ step "2. Installing CachyOS EAC packages and signing tools"
 run_cmd pacman -S --needed --noconfirm \
   linux-cachyos-eac linux-cachyos-eac-headers \
   systemd-boot-cachyos-signed cachyos-eac-signing-key \
-  sbctl sbsigntools tpm2-tools efibootmgr
+  sbctl sbsigntools tpm2-tools efibootmgr age
 
 # --- 3. Create local sbctl keys (does NOT touch firmware) -------------------
 step "3. Creating local sbctl keys (software only — firmware untouched)"
@@ -109,24 +111,42 @@ else
   fi
 fi
 
-# --- 4. Encrypted backup of /var/lib/sbctl BEFORE any enrollment ------------
-step "4. Creating encrypted backup of /var/lib/sbctl (OpenSSL AES-256-CBC PBKDF2)"
-if [[ "${DRY_RUN}" -eq 1 ]]; then
-  msg "[dry-run] tar -C /var/lib -c sbctl | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out ${BACKUP_ENC}"
+# --- 4. Authenticated encrypted (AEAD) backup of /var/lib/sbctl -------------
+step "4. Creating authenticated encrypted (AEAD) backup of /var/lib/sbctl"
+if command -v age >/dev/null 2>&1 || [[ "${DRY_RUN}" -eq 1 ]]; then
+  BACKUP_PATH="${BACKUP_DIR}/sbctl-keys.tar.age"
+  AEAD_METHOD="age (ChaCha20-Poly1305 + scrypt)"
+elif command -v gpg >/dev/null 2>&1; then
+  BACKUP_PATH="${BACKUP_DIR}/sbctl-keys.tar.gpg"
+  AEAD_METHOD="gpg (AES-256 + AEAD OCB)"
 else
-  if [[ -f "${BACKUP_ENC}" ]]; then
-    msg "Encrypted backup already exists at ${BACKUP_ENC} — leaving intact."
+  die "Neither age nor gpg is available for authenticated encryption"
+fi
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  msg "[dry-run] method: ${AEAD_METHOD} -> ${BACKUP_PATH}"
+  msg "[dry-run] tar -C /var/lib -c sbctl | age -p -o ${BACKUP_PATH}"
+else
+  if [[ -f "${BACKUP_PATH}" ]]; then
+    msg "Encrypted AEAD backup already exists at ${BACKUP_PATH} — leaving intact."
     msg "(Delete it manually if you want to re-export.)"
   else
-    mkdir -p /var/backups
+    mkdir -p "${BACKUP_DIR}"
     umask 077
-    msg "Choose a strong passphrase for ${BACKUP_ENC} and store it safely:"
-    tar -C /var/lib -c sbctl \
-      | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out "${BACKUP_ENC}"
-    chmod 0600 "${BACKUP_ENC}"
-    msg "Saved encrypted key backup: ${BACKUP_ENC}"
+    msg "Method: ${AEAD_METHOD}"
+    msg "Choose a strong passphrase for ${BACKUP_PATH} and store it safely:"
+    if [[ "${BACKUP_PATH}" == *.tar.age ]]; then
+      tar -C /var/lib -c sbctl | age -p -o "${BACKUP_PATH}"
+    else
+      tar -C /var/lib -c sbctl \
+        | gpg --symmetric --cipher-algo AES256 --aead-algo OCB \
+              --s2k-mode 3 --s2k-digest-algo SHA512 --s2k-count 65011712 \
+              -o "${BACKUP_PATH}"
+    fi
+    chmod 0600 "${BACKUP_PATH}"
+    msg "Saved authenticated encrypted key backup: ${BACKUP_PATH}"
   fi
-  msg "COPY ${BACKUP_ENC} to:"
+  msg "COPY ${BACKUP_PATH} to:"
   msg "  1. Backup microSD (NORD-DECK-BACKUP/)"
   msg "  2. Host LUKS home (~/nord-deck-os/secrets/ — gitignored)"
 fi
@@ -244,6 +264,35 @@ else
   msg "Wrote ${EAC_ENTRY} (default remains nord-deck.conf)"
 fi
 
+# --- 7b. Install pacman signature guard hook & enable bootctl update --------
+step "7b. Installing post-upgrade signature guard (pacman hook + systemd-boot-update)"
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  msg "[dry-run] install /usr/local/bin/nord-eac-verify-signatures"
+  msg "[dry-run] install /etc/pacman.d/hooks/zzz-nord-eac-guard.hook"
+  msg "[dry-run] systemctl enable systemd-boot-update.service"
+else
+  install -Dm0755 "${REPO_DIR}/scripts/nord-eac-verify-signatures.sh" \
+    /usr/local/bin/nord-eac-verify-signatures
+  mkdir -p /etc/pacman.d/hooks
+  cat > /etc/pacman.d/hooks/zzz-nord-eac-guard.hook <<'HOOK_EOF'
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = boot/*
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/systemd/boot/efi/*
+
+[Action]
+Description = Verifying NØRD DECK OS EAC + deckify Secure Boot signatures...
+When = PostTransaction
+Exec = /usr/local/bin/nord-eac-verify-signatures
+HOOK_EOF
+  systemctl enable systemd-boot-update.service >/dev/null 2>&1 || true
+  /usr/local/bin/nord-eac-verify-signatures
+  msg "Installed zzz-nord-eac-guard.hook and enabled systemd-boot-update.service"
+fi
+
 # --- 8. STOP before firmware key enrollment ---------------------------------
 step "8. STOPPED BEFORE FIRMWARE ENROLLMENT (reversible, requires explicit user GO)"
 
@@ -257,7 +306,7 @@ cat <<EOF
 Software preparation is complete. Firmware keys have NOT been enrolled.
 
 MANDATORY CHECKLIST BEFORE ENROLLING:
-  1. Copy ${BACKUP_ENC} to the backup microSD AND to ~/nord-deck-os/secrets/
+  1. Copy ${BACKUP_PATH} to the backup microSD AND to ~/nord-deck-os/secrets/
   2. Prepare the pre-signed rescue USB BEFORE enrolling:
        sudo scripts/nord-eac-rescue-usb.sh /dev/sdX
   3. Only when ready and explicitly approved, enroll keys (turns SB ON on Deck):

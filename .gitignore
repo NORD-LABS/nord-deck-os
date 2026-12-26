@@ -17,6 +17,7 @@ usb-exclude.list.local
 secrets/
 *.tar.enc
 *.tar.age
+*.tar.gpg
 
 # OS noise
 .DS_Store
