@@ -2,7 +2,7 @@
 Name=NØRD Control Center
 Comment=Handheld & Workstation settings for NØRD DECK OS
 Exec=/usr/local/bin/nord-control-center
-Icon=preferences-system
+Icon=nord-control-center
 Terminal=false
 Type=Application
 Categories=Settings;System;

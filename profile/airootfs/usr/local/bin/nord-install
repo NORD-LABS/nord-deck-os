@@ -176,6 +176,8 @@ for path in \
   /usr/share/wayland-sessions/nord-desktop.desktop \
   /usr/share/applications/nord-return-to-gaming.desktop \
   /usr/share/applications/nord-control-center.desktop \
+  /usr/share/icons/hicolor/scalable/apps/nord-gaming-mode.svg \
+  /usr/share/icons/hicolor/scalable/apps/nord-control-center.svg \
   /usr/share/nord \
   /opt/nord-local-repo; do
   [[ -e "${path}" ]] || continue

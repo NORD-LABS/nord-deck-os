@@ -7,11 +7,14 @@ import qs.Ui
 BarWidget {
   id: root
   moduleName: "nord.overview"
-  implicitWidth: Math.max(44, button.implicitWidth)
-  implicitHeight: Math.max(32, button.implicitHeight)
+  implicitWidth: 44
+  implicitHeight: Math.max(30, button.implicitHeight)
 
   property bool popupOpen: false
   property var windows: []
+
+  readonly property string fontUi: "Adwaita Sans"
+  readonly property string fontMono: "JetBrainsMono Nerd Font"
 
   function close() { popupOpen = false }
   function refreshWindows() {
@@ -37,7 +40,7 @@ BarWidget {
             if (!c.mapped) continue
             out.push({
               addr: String(c.address || ""),
-              title: String(c.title || c.class || "Window").slice(0, 36),
+              title: String(c.title || c.class || "Window").slice(0, 34),
               ws: c.workspace ? String(c.workspace.id) : "1"
             })
           }
@@ -53,11 +56,26 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\u{F0570}"
+    text: ""
+    hasVisualContent: true
     tooltipText: strings.t("tooltip")
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.LeftButton) {
-        root.popupOpen = !root.popupOpen
+      if (mouseButton === Qt.LeftButton) root.popupOpen = !root.popupOpen
+    }
+    Canvas {
+      anchors.centerIn: parent
+      width: 18
+      height: 18
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.clearRect(0, 0, width, height)
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = "#F0F5FC"
+        ctx.strokeRect(2, 2.5, 6, 5.5)
+        ctx.strokeStyle = "#9BB0CE"
+        ctx.strokeRect(10, 2.5, 6, 5.5)
+        ctx.strokeStyle = "#6EB0FF"
+        ctx.strokeRect(2, 10, 14, 5.5)
       }
     }
   }
@@ -68,46 +86,52 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(340))
+    contentWidth: popup.fittedContentWidth(Style.space(356))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     Column {
       id: column
       width: parent.width
-      spacing: Style.space(8)
+      spacing: Style.space(10)
 
       Text {
         textFormat: Text.PlainText
         text: strings.t("workspaces")
-        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.72)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.bodySmall
+        color: "#9BB0CE"
+        font.family: root.fontUi
+        font.pixelSize: 12
+        font.weight: Font.Medium
       }
 
       Row {
         width: parent.width
-        spacing: Style.space(6)
+        spacing: 6
         Repeater {
           model: [1, 2, 3, 4, 5]
           Rectangle {
             required property int modelData
-            width: (column.width - Style.space(24)) / 5
+            width: (column.width - 24) / 5
             height: 44
             radius: 10
-            color: "#12233D"
+            color: wsMa.containsMouse ? "#162A47" : "#0F1D33"
+            border.width: 1
+            border.color: "#1C2F4C"
+            scale: wsMa.pressed ? 0.96 : 1.0
+            Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuint } }
             Text {
               anchors.centerIn: parent
               textFormat: Text.PlainText
               text: String(modelData)
-              color: "#F2F6FC"
-              font.bold: true
+              color: "#F0F5FC"
+              font.family: root.fontMono
+              font.pixelSize: 13
+              font.weight: Font.DemiBold
             }
             MouseArea {
+              id: wsMa
               anchors.fill: parent
-              onClicked: {
-                root.popupOpen = false
-                root.bar.run("hyprctl dispatch workspace " + modelData)
-              }
+              hoverEnabled: true
+              onClicked: { root.popupOpen = false; root.bar.run("hyprctl dispatch workspace " + modelData) }
             }
           }
         }
@@ -116,19 +140,28 @@ BarWidget {
       Text {
         textFormat: Text.PlainText
         text: strings.t("title")
-        color: Commons.Color.popups.text
-        font.family: Style.font.family
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
+        color: "#F0F5FC"
+        font.family: root.fontUi
+        font.pixelSize: 15
+        font.weight: Font.DemiBold
       }
 
-      Text {
+      Rectangle {
         visible: root.windows.length === 0
-        textFormat: Text.PlainText
-        text: strings.t("empty")
-        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.72)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
+        width: parent.width
+        height: 48
+        radius: 10
+        color: "#0F1D33"
+        border.width: 1
+        border.color: "#1C2F4C"
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: strings.t("empty")
+          color: "#9BB0CE"
+          font.family: root.fontUi
+          font.pixelSize: 13
+        }
       }
 
       Repeater {
@@ -136,56 +169,63 @@ BarWidget {
         Row {
           required property var modelData
           width: column.width
-          spacing: Style.space(6)
+          spacing: 6
 
           Rectangle {
             width: column.width - 116
-            height: 44
+            height: 46
             radius: 10
-            color: "#12233D"
-            Text {
+            color: "#0F1D33"
+            border.width: 1
+            border.color: "#1C2F4C"
+            Row {
               anchors.verticalCenter: parent.verticalCenter
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.margins: 10
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: "[" + modelData.ws + "] " + modelData.title
-              color: "#F2F6FC"
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              spacing: 8
+              Rectangle {
+                width: 22; height: 22; radius: 6
+                color: "#142D54"
+                border.width: 1; border.color: "#2E7CFF"
+                Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData.ws; color: "#F0F5FC"; font.family: root.fontMono; font.pixelSize: 11 }
+              }
+              Text {
+                width: parent.width - 30
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: modelData.title
+                color: "#F0F5FC"
+                font.family: root.fontUi
+                font.pixelSize: 13
+              }
             }
             MouseArea {
               anchors.fill: parent
-              onClicked: {
-                root.popupOpen = false
-                root.bar.run("hyprctl dispatch focuswindow address:" + modelData.addr)
-              }
-            }
-          }
-
-          Rectangle {
-            width: 52; height: 44; radius: 10
-            color: "#1B3354"
-            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: strings.t("maximize"); color: "#C9D8F2"; font.pixelSize: Style.font.bodySmall }
-            MouseArea {
-              anchors.fill: parent
-              onClicked: {
-                root.bar.run("hyprctl dispatch focuswindow address:" + modelData.addr + " && hyprctl dispatch fullscreen 1")
-              }
+              onClicked: { root.popupOpen = false; root.bar.run("hyprctl dispatch focuswindow address:" + modelData.addr) }
             }
           }
 
           Rectangle {
-            width: 52; height: 44; radius: 10
-            color: "#3A1722"
-            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "×"; color: "#FF7A87"; font.bold: true; font.pixelSize: 18 }
+            width: 52; height: 46; radius: 10
+            color: "#162A47"
+            border.width: 1; border.color: "#1C2F4C"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: strings.t("maximize"); color: "#F0F5FC"; font.family: root.fontUi; font.pixelSize: 12; font.weight: Font.Medium }
             MouseArea {
               anchors.fill: parent
-              onClicked: {
-                root.bar.run("hyprctl dispatch closewindow address:" + modelData.addr)
-                root.refreshWindows()
-              }
+              onClicked: root.bar.run("hyprctl dispatch focuswindow address:" + modelData.addr + " && hyprctl dispatch fullscreen 1")
+            }
+          }
+
+          Rectangle {
+            width: 52; height: 46; radius: 10
+            color: "#2E141D"
+            border.width: 1; border.color: "#5A2435"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "×"; color: "#F06A7A"; font.family: root.fontUi; font.bold: true; font.pixelSize: 18 }
+            MouseArea {
+              anchors.fill: parent
+              onClicked: { root.bar.run("hyprctl dispatch closewindow address:" + modelData.addr); root.refreshWindows() }
             }
           }
         }

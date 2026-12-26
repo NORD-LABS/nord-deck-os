@@ -12,10 +12,25 @@ fi
 
 echo "session=${target}" | sudo tee /etc/nord/session.conf >/dev/null
 
+# Stop any running uwsm Wayland desktop session cleanly, then stop greetd
+# and wait for teardown — prevents the uwsm envelope race on rapid switches.
+if command -v uwsm >/dev/null 2>&1; then
+  uwsm stop 2>/dev/null || true
+fi
+sudo systemctl stop greetd.service 2>/dev/null || true
+sudo pkill -TERM -x Hyprland 2>/dev/null || true
+sudo pkill -TERM -x gamescope-wl 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if ! pgrep -x Hyprland >/dev/null 2>&1 && ! pgrep -x gamescope-wl >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.3
+done
+
 # greetd only runs initial_session when /run/greetd.run is absent —
-# clear it so the new session type is picked up on restart.
+# clear it so the new session type is picked up on start.
 sudo rm -f /run/greetd.run
 
-# Restart the display manager so the new session is picked up.
-sudo systemctl restart greetd.service 2>/dev/null \
+# Start the display manager so the new session is picked up cleanly.
+sudo systemctl start greetd.service 2>/dev/null \
   || sudo systemctl restart systemd-logind.service

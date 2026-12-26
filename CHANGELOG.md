@@ -7,12 +7,12 @@ versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- **NØRD DESKTOP (Project Aurora)** — handheld-native Desktop Mode shell built on Omarchy + Hyprland + Quickshell (documented in `docs/nord-desktop-aurora.md`):
-  - Native Quickshell bar plugins (`nord.quick-settings`, `nord.overview`, `nord.gaming-mode`) with ≥44px touch targets, EN/FR i18n, and `Text.PlainText` hygiene (0 QML warnings/errors verified on hardware).
-  - Native **NØRD Control Center** (`nord-control-center`) and real-backend status aggregator (`nord-desktop-status`: `brightnessctl`, `wpctl`, `nmcli`, `powerprofilesctl`, `BAT1`, EFI `SecureBoot`).
-  - **Adaptive Desktop Profiles** (`nord-adaptive-profile`) automatically switching between `handheld` (internal `eDP-1` 1280×800) and `workstation` (external monitor via Hyprland IPC), with manual override.
-  - Non-exclusive Desktop Mode controller navigation (`nord-deck-input`) that exits outside Hyprland so Gaming Mode / Steam Input remain untouched.
-  - Non-destructive upgrade (`scripts/nord-desktop-upgrade.sh`) and rollback (`nord-desktop-rollback`), plus ISO installer integration (`nord-install`) and CI validation.
+- **NØRD DESKTOP (Project Aurora — Operation Design Overhaul)** — handheld-native Desktop Mode shell built on Omarchy + Hyprland + Quickshell (documented in `DESIGN.md` and `docs/nord-desktop-aurora.md`):
+  - **NØRD AURORA DESIGN SYSTEM** (`DESIGN.md` + reusable `NordTokens.qml`): Scandinavian industrial minimalism with `Adwaita Sans` UI typography, `JetBrainsMono Nerd Font` strictly for technical telemetry, tonal depth surfaces, visible controller focus rings, and Emil Kowalski motion curves honoring `reduced_motion`.
+  - Redesigned **NØRD Settings** (`nord-control-center`) with native sliders (brightness/volume), native switches (controller nav, reduced motion), live `Connected displays` Hyprland telemetry, `NØRD Secure Boot` status badge, and bottom controller legend bar.
+  - Custom SVG dock icons (`nord-gaming-mode.svg`, `nord-control-center.svg`), crisp QML `Canvas` bar plugin icons, and real Omarchy `1-black-moon.jpg` wallpaper.
+  - Upgraded `nord-deck-input` with analog stick deadzone (`±14000`), repeat throttling, and `mtime`-cached config reads; fixed `uwsm`/`greetd` teardown race condition in `nord-session-select`.
+  - Validated across 3 physical visual refinement passes on Steam Deck LCD (`1280×800`) with authentic before/after screenshots in `assets/screenshots/`.
 - **NØRD SECURE BOOT** (optional, never enabled automatically; each user generates unique keys):
   - Dual-boot setup script (`scripts/nord-eac-setup.sh`), one-shot EAC boot helper (`scripts/nord-eac-boot.sh`), rollback script (`scripts/nord-eac-rollback.sh`), post-upgrade pacman signature guard (`scripts/nord-eac-verify-signatures.sh` / `zzz-nord-eac-guard.hook`), and pre-signed rescue USB builder (`scripts/nord-eac-rescue-usb.sh`).
   - Authenticated encryption (AEAD via `age` ChaCha20-Poly1305 + scrypt, with `gpg` AES-256 OCB fallback) for local Secure Boot key backups.

@@ -62,7 +62,7 @@ NØRD DECK OS turns your Steam Deck into a true dual-mode handheld without compr
         <li>Powered by <strong>Hyprland</strong> (via <code>uwsm</code>) and native <strong>Omarchy / Quickshell</strong> QML plugins (≥44px touch targets)</li>
         <li><strong>Adaptive profiles</strong> (<code>nord-adaptive-profile</code>): switches automatically between <em>Handheld</em> (1280×800) and <em>Workstation</em> when docked to an external monitor</li>
         <li>Native <strong>Quick Settings</strong>, <strong>Multitasking Overview</strong>, <strong>NØRD Control Center</strong>, and non-exclusive Desktop controller navigation (<code>nord-deck-input</code>) that never interferes with Gaming Mode</li>
-        <li>Full mutable <strong>Arch Linux</strong> environment — <code>pacman</code>, AUR, Flatpak, SSH, dev tools, and one-command rollback (<a href="docs/nord-desktop-aurora.md">docs</a>)</li>
+        <li>Full mutable <strong>Arch Linux</strong> environment — <code>pacman</code>, AUR, Flatpak, SSH, dev tools, and one-command rollback (<a href="DESIGN.md">design system</a> · <a href="docs/nord-desktop-aurora.md">docs &amp; screenshots</a>)</li>
       </ul>
     </td>
   </tr>

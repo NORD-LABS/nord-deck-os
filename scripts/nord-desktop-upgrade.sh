@@ -22,8 +22,21 @@ for bin in nord-desktop-status nord-osk-toggle nord-adaptive-profile nord-deck-i
 done
 install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/applications/nord-control-center.desktop" \
   /usr/share/applications/nord-control-center.desktop
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/applications/nord-return-to-gaming.desktop" \
+  /usr/share/applications/nord-return-to-gaming.desktop
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/icons/hicolor/scalable/apps/nord-control-center.svg" \
+  /usr/share/icons/hicolor/scalable/apps/nord-control-center.svg
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/icons/hicolor/scalable/apps/nord-gaming-mode.svg" \
+  /usr/share/icons/hicolor/scalable/apps/nord-gaming-mode.svg
 install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/control-center/shell.qml" \
   /usr/share/nord/aurora/control-center/shell.qml
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/tokens/NordTokens.qml" \
+  /usr/share/nord/aurora/tokens/NordTokens.qml
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/tokens/qmldir" \
+  /usr/share/nord/aurora/tokens/qmldir
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
 
 # Install NØRD theme, shell.json, Quickshell plugins, and Hyprland autostart
 mkdir -p "${TARGET_HOME}/.config/omarchy/plugins" "${TARGET_HOME}/.config/omarchy/themes" "${TARGET_HOME}/.config/hypr" "${TARGET_HOME}/.config/nord"

@@ -1,0 +1,2 @@
+module NordAurora
+singleton NordTokens 1.0 NordTokens.qml

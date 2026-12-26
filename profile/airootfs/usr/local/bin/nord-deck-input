@@ -4,7 +4,7 @@
 Runs ONLY inside Hyprland Desktop Mode (exits immediately if HYPRLAND_INSTANCE_SIGNATURE
 is absent, so it NEVER conflicts with Steam Gaming Mode / Gamescope).
 Reads the Steam Deck controller via evdev non-exclusively (no grab) and maps:
-  - D-Pad / Left Stick : directional window focus (hyprctl dispatch movefocus)
+  - D-Pad / Left Stick : directional window focus (with deadzone & repeat rate)
   - L1 / R1            : previous / next workspace
   - X                  : toggle Squeekboard virtual keyboard
   - Y                  : open Omarchy app launcher
@@ -27,12 +27,20 @@ except ImportError:
     sys.exit(0)
 
 CFG_FILE = os.path.expanduser("~/.config/nord/desktop.json")
+STICK_DEADZONE = 14000
+STICK_REPEAT_SEC = 0.28
+
+_cfg_cache = {"mtime": -1.0, "enabled": True}
 
 
 def is_enabled():
     try:
-        with open(CFG_FILE) as f:
-            return bool(json.load(f).get("controller_nav", True))
+        mt = os.path.getmtime(CFG_FILE)
+        if mt != _cfg_cache["mtime"]:
+            with open(CFG_FILE) as f:
+                _cfg_cache["enabled"] = bool(json.load(f).get("controller_nav", True))
+            _cfg_cache["mtime"] = mt
+        return _cfg_cache["enabled"]
     except Exception:
         return True
 
@@ -59,6 +67,7 @@ def find_controller():
 
 
 def main():
+    last_stick_move = 0.0
     while True:
         dev = find_controller()
         if not dev:
@@ -90,6 +99,24 @@ def main():
                         run_async(["/usr/local/bin/nord-control-center"])
                     elif c == ecodes.BTN_SELECT:
                         run_async(["hyprctl", "dispatch", "fullscreen", "1"])
+                elif event.type == ecodes.EV_ABS:
+                    now = time.monotonic()
+                    if now - last_stick_move < STICK_REPEAT_SEC:
+                        continue
+                    if event.code == ecodes.ABS_X:
+                        if event.value < -STICK_DEADZONE:
+                            run_async(["hyprctl", "dispatch", "movefocus", "l"])
+                            last_stick_move = now
+                        elif event.value > STICK_DEADZONE:
+                            run_async(["hyprctl", "dispatch", "movefocus", "r"])
+                            last_stick_move = now
+                    elif event.code == ecodes.ABS_Y:
+                        if event.value < -STICK_DEADZONE:
+                            run_async(["hyprctl", "dispatch", "movefocus", "u"])
+                            last_stick_move = now
+                        elif event.value > STICK_DEADZONE:
+                            run_async(["hyprctl", "dispatch", "movefocus", "d"])
+                            last_stick_move = now
         except OSError:
             time.sleep(2)
 

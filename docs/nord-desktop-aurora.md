@@ -49,25 +49,53 @@ Can be toggled at any time via `~/.config/nord/desktop.json` (`"controller_nav":
 
 ---
 
-## 4. Physical Validation Results (Steam Deck LCD — Jupiter, BIOS `F7A0133`)
+## 4. Visual Overhaul & Design Audit (Operation: Design Overhaul)
+
+Full specification lives in [`DESIGN.md`](../DESIGN.md) with reusable QML tokens in `profile/airootfs/usr/share/nord/aurora/tokens/NordTokens.qml`.
+
+### Visual Quality Loop (3 Physical Passes on Steam Deck LCD)
+
+| Pass | Key Improvements Verified Visually via `grim` |
+| :--- | :--- |
+| **Before** | Monospace UI everywhere in Control Center, ALL-CAPS buttons, broken Nerd Font glyph (`A`) in top bar, duplicate generic dock icons, noisy startup notifications |
+| **Pass 1** | Switched to `Adwaita Sans` UI + `JetBrainsMono Nerd Font` for telemetry only, tonal navy surfaces (`#060D18` / `#0A1424` / `#0F1D33`) with `1 px #1C2F4C` hairlines, native switches & sliders, controller focus rings & bottom legend bar, custom SVG dock icons (`nord-gaming-mode.svg`, `nord-control-center.svg`), real Omarchy `1-black-moon.jpg` wallpaper |
+| **Pass 2** | Dismissed stale first-run notifications, added live `Connected displays` telemetry (`eDP-1` + `DP-1`) in `Display & Profile`, fixed active state indicators on text size / theme / dock selectors |
+| **Pass 3** | Replaced plugin icon images with crisp GPU-cheap QML `Canvas` icons, visually verified `Power & Audio` sliders (`75%` brightness, `45%` volume) and `System & Security` (`NØRD Secure Boot: Enabled` badge) |
+
+**Impeccable Native Audit Score:** `10 / 20` (Before) → **`17 / 20` (Good — After Pass 3)**.
+
+### Authentic Screenshots (Steam Deck LCD, `eDP-1` 1280×800)
+
+| Desktop Mode (`1-black-moon.jpg` + Custom Dock Icons) | NØRD Settings — Display & Profile |
+| :---: | :---: |
+| ![Aurora Desktop](../assets/screenshots/aurora-desktop.png) | ![Display & Profile](../assets/screenshots/aurora-settings-display.png) |
+
+| NØRD Settings — Power & Audio | NØRD Settings — System & Security |
+| :---: | :---: |
+| ![Power & Audio](../assets/screenshots/aurora-settings-power.png) | ![System & Security](../assets/screenshots/aurora-settings-system.png) |
+
+| Before Overhaul (Legacy Control Center) |
+| :---: |
+| ![Before Control Center](../assets/screenshots/aurora-before-control-center.png) |
+
+---
+
+## 5. Physical Validation & Performance Comparison (Steam Deck LCD — Jupiter, BIOS `F7A0133`)
 
 Validated on `2026-12-26` on physical hardware running `7.3.9-1-cachyos-deckify` with **NØRD SECURE BOOT active** (`Secure Boot: Enabled`, `Setup Mode: Disabled`):
 
-| Check | Result | Measured Details |
-| :--- | :---: | :--- |
-| **QML Static & Runtime Validation** | ✅ PASS | `qmllint` passed with 0 errors across all 3 `BarWidget.qml` plugins and `control-center/shell.qml`; `omarchy plugin validate` 3/3 PASS; fresh `omarchy-shell` startup reported **0 QML warnings/errors** |
-| **Hyprland Startup** | ✅ PASS | `hyprctl configerrors` empty; `eDP-1` at `800×1280 @ 60 Hz` (`transform: 3` → native `1280×800` landscape) |
-| **Adaptive Profile Switching** | ✅ PASS | Automatically selected `mode=auto active=workstation` with docked 4K `DP-1` connected; manual override `handheld` ↔ `auto` verified |
-| **Live Hardware Backends** | ✅ PASS | `nord-desktop-status` returned real values (`brightness: 75%`, `volume: 45%`, `battery: 98%`, `power_profile`, `kernel`, `bios: F7A0133`, `secure_boot: Enabled`) |
-| **NØRD Control Center** | ✅ PASS | `quickshell -n -p /usr/share/nord/aurora/control-center` loaded cleanly (`Configuration Loaded`, 0 QML errors) |
-| **Virtual Keyboard (`squeekboard`)** | ✅ PASS | Running in Desktop Mode (`29 MiB` RSS); `nord-osk-toggle` D-Bus toggle verified (`OSK_TOGGLE_OK`) |
-| **Desktop Processes & RAM Benchmark** | ✅ PASS | Baseline Gaming Mode: `2,452 MiB` used / `14,815 MiB` total. Desktop Mode (Hyprland + Omarchy Shell + Aurora): `3,287 MiB` used (`Hyprland` `185 MiB` RSS, `quickshell` `303 MiB` RSS, `squeekboard` `29 MiB` RSS, `nord-deck-input` `22 MiB` RSS, `nord-adaptive-profile` `3.8 MiB` RSS); idle GPU busy `0%` |
-| **Return to Gaming Mode & Decky** | ✅ PASS | `nord-session-select gaming` cleanly stopped Hyprland and `nord-deck-input`, restored `gamescope-wl` + Steam GamepadUI, `plugin_loader.service` (Decky Loader `v4.0.0`) remained `active`, and Secure Boot remained `Enabled` |
+| Metric / Check | Pre-Overhaul Baseline | Post-Overhaul (Pass 3) | Notes |
+| :--- | :---: | :---: | :--- |
+| **Desktop RAM Used** | `3,287 MiB` | `3,302 MiB` | `+15 MiB` (`+0.4%`) within normal variance |
+| **Quickshell RSS** | `303 MiB` | `315 MiB` | 0 QML warnings/errors |
+| **Hyprland RSS / CPU** | `185 MiB` | `185 MiB` / `1.2%` | `hyprctl configerrors` empty |
+| **Idle GPU Busy** | `0%` | `0%` | Zero decorative continuous animations |
+| **Session Switch Race Fix** | Raced on rapid switch | ✅ Fixed | `nord-session-select` now stops `greetd` and waits for `Hyprland`/`gamescope-wl` teardown before restarting |
+| **Return to Gaming Mode & Decky** | ✅ PASS | ✅ PASS | `gamescope-wl` + Steam GamepadUI + Decky `v4.0.0` `active`, `nord-deck-input` stopped, Secure Boot `Enabled` |
 
-### Limitations & Notes
-- **Offscreen PNG screenshots on stock Deck image:** `grim` and `imagemagick` (`magick`) are not pre-installed in the base `0.1.0-alpha.1` image, so automated `omarchy agent look` PNG export was skipped during live validation (runtime QML verification still ran and passed).
-- **Suspend/resume & unplugged battery draw:** Physical validation was conducted while docked on AC power (`Not charging`, `98%`). Unplugged idle wattage (`BAT1/power_now`) and multi-cycle Desktop Mode suspend/resume remain to be measured on battery.
-- **Session switch timing:** Restarting `greetd.service` while an existing `uwsm` session is tearing down can race if invoked twice back-to-back without waiting for the previous session envelope to stop.
+### Remaining Honest Limitations
+- **Unplugged battery draw & multi-cycle suspend/resume:** Validation was performed docked on AC power (`98%`, `Not charging`); unplugged idle wattage (`BAT1/power_now`) and repeated Desktop Mode suspend/resume cycles remain to be measured on battery.
+- **Analog stick & gamepad-only full walkthrough:** `nord-deck-input` now includes left-stick deadzone (`±14000`), repeat throttling (`280 ms`), and `mtime`-cached config reads; full manual gameplay-free controller navigation in every third-party app still depends on each app's keyboard focus handling.
 
 ---
 
