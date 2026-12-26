@@ -56,13 +56,13 @@ NØRD DECK OS turns your Steam Deck into a true dual-mode handheld without compr
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🖥️ Desktop Mode</h3>
-      <p><strong>Stock Omarchy — a modern Wayland workstation in your hands.</strong></p>
+      <h3>🖥️ Desktop Mode (NØRD DESKTOP · Aurora)</h3>
+      <p><strong>A handheld-native Wayland desktop — zero web dashboards.</strong></p>
       <ul>
-        <li>Powered by <strong>Hyprland</strong> (via <code>uwsm</code>) and the <strong>Omarchy</strong> shell (Quickshell)</li>
-        <li>Crisp themes, smooth animations, and animated video wallpapers via <code>owe</code></li>
-        <li>Native touchscreen support, automatic LCD orientation, and <code>squeekboard</code> Wayland on-screen keyboard</li>
-        <li>Full mutable <strong>Arch Linux</strong> environment — <code>pacman</code>, AUR, Flatpak, SSH, dev tools, and zero read-only rootfs friction</li>
+        <li>Powered by <strong>Hyprland</strong> (via <code>uwsm</code>) and native <strong>Omarchy / Quickshell</strong> QML plugins (≥44px touch targets)</li>
+        <li><strong>Adaptive profiles</strong> (<code>nord-adaptive-profile</code>): switches automatically between <em>Handheld</em> (1280×800) and <em>Workstation</em> when docked to an external monitor</li>
+        <li>Native <strong>Quick Settings</strong>, <strong>Multitasking Overview</strong>, <strong>NØRD Control Center</strong>, and non-exclusive Desktop controller navigation (<code>nord-deck-input</code>) that never interferes with Gaming Mode</li>
+        <li>Full mutable <strong>Arch Linux</strong> environment — <code>pacman</code>, AUR, Flatpak, SSH, dev tools, and one-command rollback (<a href="docs/nord-desktop-aurora.md">docs</a>)</li>
       </ul>
     </td>
   </tr>

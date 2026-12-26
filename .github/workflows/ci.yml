@@ -18,12 +18,17 @@ jobs:
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
-      - name: Bash syntax check (all scripts)
+      - name: Bash syntax check (all shell scripts)
         run: |
           set -e
           while IFS= read -r f; do
-            echo "bash -n $f"
-            bash -n "$f"
+            if head -n1 "$f" | grep -qE 'bash|sh'; then
+              echo "bash -n $f"
+              bash -n "$f"
+            elif head -n1 "$f" | grep -q 'python3'; then
+              echo "python3 -m py_compile $f"
+              python3 -m py_compile "$f"
+            fi
           done < <(git ls-files '*.sh' '*.bash' \
                    'profile/airootfs/usr/local/bin/nord-*' \
                    'profile/airootfs/root/customize_airootfs.sh')
@@ -34,6 +39,11 @@ jobs:
           git ls-files '*.sh' '*.bash' \
             'profile/airootfs/usr/local/bin/nord-*' \
             'profile/airootfs/root/customize_airootfs.sh' \
+            | while IFS= read -r f; do
+                if head -n1 "$f" | grep -qE 'bash|sh'; then
+                  printf '%s\n' "$f"
+                fi
+              done \
             | xargs shellcheck -S warning
 
   validate:
@@ -57,6 +67,36 @@ jobs:
               except Exception as e:
                   bad.append((f, e))
           sys.exit(1 if bad else 0)
+          EOF
+
+      - name: Validate NØRD DESKTOP (Aurora) JSON & QML safety
+        run: |
+          python3 - <<'EOF'
+          import glob, json, pathlib, sys
+          errors = []
+          for f in glob.glob('profile/airootfs/etc/skel/.config/omarchy/**/*.json', recursive=True):
+              try:
+                  json.load(open(f))
+                  print('json ok', f)
+              except Exception as e:
+                  errors.append(f"Invalid JSON {f}: {e}")
+          qml_files = (
+              glob.glob('profile/airootfs/etc/skel/.config/omarchy/plugins/**/BarWidget.qml', recursive=True)
+              + glob.glob('profile/airootfs/usr/share/nord/aurora/**/*.qml', recursive=True)
+          )
+          assert qml_files, "No Aurora QML files found"
+          for f in qml_files:
+              txt = pathlib.Path(f).read_text()
+              if txt.count('{') != txt.count('}'):
+                  errors.append(f"Unbalanced braces in {f}")
+              for forbidden in ("Style.font.small", "Color.popups.muted", "Qt.createQmlObject", "eval("):
+                  if forbidden in txt:
+                      errors.append(f"Forbidden token '{forbidden}' in {f}")
+              print('qml ok', f)
+          if errors:
+              for e in errors:
+                  print("ERROR:", e, file=sys.stderr)
+              sys.exit(1)
           EOF
 
   eac-crypto-guard:

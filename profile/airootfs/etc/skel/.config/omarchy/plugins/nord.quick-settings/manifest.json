@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "nord.quick-settings",
+  "name": "NØRD Quick Settings",
+  "version": "1.0.0",
+  "author": "nord",
+  "description": "Handheld-first Quick Settings panel (brightness, audio, power, TDP, OSK, profiles)",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "NØRD Quick Settings",
+    "description": "Touch and controller friendly hardware controls backed by real system tools",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

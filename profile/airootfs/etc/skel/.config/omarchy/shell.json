@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "idle": {
+    "screensaver": 300,
+    "lock": 600
+  },
+  "bar": {
+    "position": "top",
+    "background": "opaque",
+    "layout": {
+      "left": [
+        { "id": "omarchy.menu" },
+        { "id": "nord.overview" },
+        { "id": "omarchy.workspaces" }
+      ],
+      "centerBegin": [
+        { "id": "omarchy.indicators" }
+      ],
+      "center": [
+        {
+          "id": "omarchy.clock",
+          "format": "ddd HH:mm",
+          "formatAlt": "d MMMM yyyy",
+          "verticalFormat": "HH\n—\nmm"
+        }
+      ],
+      "centerEnd": [
+        { "id": "omarchy.system-update" }
+      ],
+      "right": [
+        { "id": "omarchy.tray" },
+        { "id": "omarchy.bluetooth" },
+        { "id": "omarchy.audio" },
+        { "id": "omarchy.network" },
+        { "id": "omarchy.power" },
+        { "id": "nord.quick-settings" },
+        { "id": "nord.gaming-mode" }
+      ]
+    }
+  },
+  "dock": {
+    "position": "bottom",
+    "background": "auto",
+    "visibility": "first-app",
+    "pinned": [
+      "nord-return-to-gaming",
+      "nord-control-center",
+      "heroic",
+      "folio",
+      "omarchy-browser",
+      "omarchy-terminal"
+    ]
+  },
+  "plugins": [
+    "nord.gaming-mode",
+    "nord.quick-settings",
+    "nord.overview"
+  ]
+}

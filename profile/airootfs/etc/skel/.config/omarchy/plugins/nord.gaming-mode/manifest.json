@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "nord.gaming-mode",
+  "name": "NØRD Gaming Mode",
+  "version": "1.0.0",
+  "author": "nord",
+  "description": "One-tap return to Steam Gaming Mode from the Omarchy bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Return to Gaming Mode",
+    "description": "Quick switch back to Steam Gamescope Gaming Mode",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

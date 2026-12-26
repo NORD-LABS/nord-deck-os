@@ -1,0 +1,15 @@
+{
+  "tooltip": "Paramètres rapides NØRD",
+  "title": "Paramètres rapides NØRD",
+  "brightness": "Luminosité",
+  "volume": "Volume",
+  "powerProfile": "Profil d'énergie",
+  "desktopProfile": "Profil bureau",
+  "tdp": "Limite TDP APU",
+  "osk": "Clavier",
+  "controlCenter": "Centre de contrôle",
+  "gamingMode": "Gaming Mode",
+  "sleep": "Veille",
+  "reboot": "Redémarrer",
+  "shutdown": "Éteindre"
+}

@@ -23,6 +23,8 @@ radio present (IMC Networks), service off by default in live env.
 
 | Feature | Implementation | Status |
 |---|---|---|
+| **Desktop Mode (NØRD DESKTOP · Aurora)** | Omarchy + Hyprland + Quickshell plugins (`nord.quick-settings`, `nord.overview`, `nord.gaming-mode`), `nord-control-center`, `nord-adaptive-profile`, `nord-deck-input`, `squeekboard` | ✅✅ (2026-12-26, 0 QML warnings, auto `workstation`/`handheld` profile switch, clean return to Gaming Mode + Decky) |
+| **Gaming Mode + Decky Loader** | Gamescope + official Steam GamepadUI + Decky Loader `v4.0.0` | ✅✅ (2026-12-26, verified under Secure Boot ON) |
 | GPU (AMD Van Gogh RDNA 2) | `amdgpu` + Mesa/RADV (`mesa`, `vulkan-radeon`, `lib32-*`) | ✅ 🧪 |
 | Vulkan 32/64-bit | `vulkan-radeon`, `lib32-vulkan-radeon`, ICD loaders | ✅ 🧪 |
 | HW video accel (VA-API) | `mesa`/`lib32-mesa` (VA merged since 24.2.7), `libva`, `lib32-libva`, verify with `vainfo`. H.264/HEVC/VP9; no AV1 on RDNA 2 | ✅ 🧪 |

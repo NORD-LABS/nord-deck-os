@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# NØRD DESKTOP (Project Aurora) — rollback to pre-Aurora Desktop configs.
+# Preserves Secure Boot, kernels, Gaming Mode, Decky Loader, and user games.
+set -euo pipefail
+
+BAK="$(ls -t /var/backups/nord-desktop-pre-aurora-*.tar.zst 2>/dev/null | head -1 || true)"
+[[ -n "${BAK}" && -f "${BAK}" ]] || { echo "ERROR: No pre-Aurora backup found in /var/backups/" >&2; exit 1; }
+
+TARGET_USER="${SUDO_USER:-deck}"
+TARGET_HOME="$(getent passwd "${TARGET_USER}" | cut -d: -f6)"
+[[ -d "${TARGET_HOME}/.config" ]] || { echo "ERROR: ${TARGET_HOME}/.config not found" >&2; exit 1; }
+
+echo "Restoring ${BAK} into ${TARGET_HOME}/.config …"
+rm -rf "${TARGET_HOME}/.config/omarchy/plugins/nord."*
+zstd -d -c "${BAK}" | tar -C "${TARGET_HOME}/.config" -x
+chown -R "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/hypr" "${TARGET_HOME}/.config/omarchy"
+echo "Rollback complete. Reload Hyprland/Omarchy shell if in Desktop Mode."

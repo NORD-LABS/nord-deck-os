@@ -1,0 +1,15 @@
+{
+  "tooltip": "NØRD Quick Settings",
+  "title": "NØRD Quick Settings",
+  "brightness": "Brightness",
+  "volume": "Volume",
+  "powerProfile": "Power Profile",
+  "desktopProfile": "Desktop Mode",
+  "tdp": "APU TDP Limit",
+  "osk": "Keyboard",
+  "controlCenter": "Control Center",
+  "gamingMode": "Gaming Mode",
+  "sleep": "Sleep",
+  "reboot": "Restart",
+  "shutdown": "Power Off"
+}

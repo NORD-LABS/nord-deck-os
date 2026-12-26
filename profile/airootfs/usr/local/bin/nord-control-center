@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# NØRD DESKTOP — launch native Quickshell NØRD Control Center.
+set -euo pipefail
+exec quickshell -p /usr/share/nord/aurora/control-center/shell.qml "$@"

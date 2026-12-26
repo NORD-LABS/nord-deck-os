@@ -166,9 +166,16 @@ for path in \
   /usr/local/bin/steamos-session-select \
   /usr/local/bin/nord-firstboot \
   /usr/local/bin/nord-recovery \
+  /usr/local/bin/nord-desktop-status \
+  /usr/local/bin/nord-osk-toggle \
+  /usr/local/bin/nord-adaptive-profile \
+  /usr/local/bin/nord-deck-input \
+  /usr/local/bin/nord-control-center \
+  /usr/local/bin/nord-desktop-rollback \
   /usr/share/wayland-sessions/nord-gaming.desktop \
   /usr/share/wayland-sessions/nord-desktop.desktop \
   /usr/share/applications/nord-return-to-gaming.desktop \
+  /usr/share/applications/nord-control-center.desktop \
   /usr/share/nord \
   /opt/nord-local-repo; do
   [[ -e "${path}" ]] || continue

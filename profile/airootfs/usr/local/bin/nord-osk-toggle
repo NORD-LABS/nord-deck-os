@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# NØRD DESKTOP — toggle Squeekboard virtual keyboard cleanly on Wayland.
+set -euo pipefail
+
+if ! pgrep -u "${USER}" -x squeekboard >/dev/null 2>&1; then
+  nohup squeekboard >/dev/null 2>&1 &
+  sleep 0.3
+fi
+
+CUR="$(busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>/dev/null | awk '{print $2}' || echo false)"
+if [[ "${CUR}" == "true" ]]; then
+  busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false >/dev/null 2>&1 || true
+else
+  busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b true >/dev/null 2>&1 || true
+fi

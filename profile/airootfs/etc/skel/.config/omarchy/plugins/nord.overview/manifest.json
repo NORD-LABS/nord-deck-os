@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "nord.overview",
+  "name": "NØRD Multitasking",
+  "version": "1.0.0",
+  "author": "nord",
+  "description": "Touch-friendly window switcher, workspace selector and tiling presets",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "NØRD Multitasking",
+    "description": "Visual window overview and handheld tiling presets",
+    "category": "Window Manager",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}

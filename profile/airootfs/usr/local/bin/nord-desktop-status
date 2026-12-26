@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# NØRD DESKTOP (Project Aurora) — live hardware/system status JSON for Quickshell UI.
+# Uses ONLY real system backends; never fabricates sensor values.
+set -euo pipefail
+
+python3 - <<'PY'
+import json, os, subprocess
+
+os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+
+def cmd(args):
+    try:
+        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:
+        return ""
+
+def read_file(p):
+    try:
+        return open(p).read().strip()
+    except Exception:
+        return ""
+
+# Brightness %
+bright = None
+b_raw = cmd(["brightnessctl", "-m"])
+if b_raw:
+    parts = b_raw.split(",")
+    if len(parts) >= 4 and parts[3].endswith("%"):
+        try:
+            bright = int(parts[3][:-1])
+        except ValueError:
+            pass
+
+# Volume % & muted
+vol = None
+muted = False
+v_raw = cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+if v_raw:
+    muted = "MUTED" in v_raw
+    for tok in v_raw.split():
+        try:
+            vol = int(round(float(tok) * 100))
+            break
+        except ValueError:
+            pass
+
+# Battery & real power draw (W)
+bat = None
+bat_raw = read_file("/sys/class/power_supply/BAT1/capacity")
+if bat_raw.isdigit():
+    bat = int(bat_raw)
+bat_status = read_file("/sys/class/power_supply/BAT1/status") or "Unknown"
+power_w = None
+p_raw = read_file("/sys/class/power_supply/BAT1/power_now")
+if p_raw.isdigit():
+    power_w = f"{int(p_raw) / 1_000_000:.1f}"
+
+# Wi-Fi active connection
+wifi = "Off"
+nm = cmd(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "dev", "status"])
+for line in nm.splitlines():
+    parts = line.split(":", 2)
+    if len(parts) == 3 and parts[0] == "wifi" and parts[1] == "connected":
+        wifi = parts[2] or "Connected"
+        break
+
+# Power profile
+pp = cmd(["powerprofilesctl", "get"]) or "balanced"
+
+# Desktop profile preference
+cfg_path = os.path.expanduser("~/.config/nord/desktop.json")
+desktop_profile = "auto"
+controller_nav = True
+if os.path.exists(cfg_path):
+    try:
+        cfg = json.load(open(cfg_path))
+        desktop_profile = cfg.get("profile", "auto")
+        controller_nav = bool(cfg.get("controller_nav", True))
+    except Exception:
+        pass
+
+# Secure Boot state (read-only)
+sb_state = "Unknown"
+sb_path = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+if os.path.exists(sb_path):
+    try:
+        data = open(sb_path, "rb").read()
+        sb_state = "Enabled" if len(data) >= 5 and data[4] == 1 else "Disabled"
+    except Exception:
+        pass
+
+print(json.dumps({
+    "brightness": bright,
+    "volume": vol,
+    "muted": muted,
+    "battery": bat,
+    "battery_status": bat_status,
+    "power_w": power_w,
+    "wifi": wifi,
+    "power_profile": pp,
+    "desktop_profile": desktop_profile,
+    "controller_nav": controller_nav,
+    "kernel": cmd(["uname", "-r"]),
+    "bios": read_file("/sys/class/dmi/id/bios_version") or "Unknown",
+    "secure_boot": sb_state,
+}))
+PY

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# NØRD DESKTOP (Project Aurora) — Adaptive Desktop Profile Manager.
+#
+# Automatically switches Hyprland & Omarchy shell parameters between:
+#   - HANDHELD    : internal 7-inch Steam Deck panel (1280x800, touch/controller first)
+#   - WORKSTATION : external monitor connected (multi-monitor productivity layout)
+#
+# Usage:
+#   nord-adaptive-profile apply          # apply effective profile now
+#   nord-adaptive-profile set auto|handheld|workstation
+#   nord-adaptive-profile get            # print current mode & active profile
+#   nord-adaptive-profile watch          # listen to Hyprland monitor hotplug events
+set -euo pipefail
+
+CFG_DIR="${HOME}/.config/nord"
+CFG_FILE="${CFG_DIR}/desktop.json"
+mkdir -p "${CFG_DIR}"
+
+read_mode() {
+  if [[ -f "${CFG_FILE}" ]]; then
+    jq -r '.profile // "auto"' "${CFG_FILE}" 2>/dev/null || echo "auto"
+  else
+    echo "auto"
+  fi
+}
+
+write_mode() {
+  local mode="$1" tmp
+  tmp="$(mktemp)"
+  if [[ -f "${CFG_FILE}" ]]; then
+    jq --arg m "${mode}" '.profile = $m' "${CFG_FILE}" > "${tmp}" 2>/dev/null \
+      || printf '{"profile":"%s","controller_nav":true}\n' "${mode}" > "${tmp}"
+  else
+    printf '{"profile":"%s","controller_nav":true}\n' "${mode}" > "${tmp}"
+  fi
+  mv "${tmp}" "${CFG_FILE}"
+}
+
+detect_effective() {
+  local mode="$1" ext_count=0
+  if [[ "${mode}" == "handheld" || "${mode}" == "workstation" ]]; then
+    echo "${mode}"
+    return
+  fi
+  if command -v hyprctl >/dev/null 2>&1; then
+    ext_count="$(hyprctl monitors -j 2>/dev/null | jq '[.[] | select(.name != "eDP-1")] | length' 2>/dev/null || echo 0)"
+  fi
+  if [[ "${ext_count}" -gt 0 ]]; then
+    echo "workstation"
+  else
+    echo "handheld"
+  fi
+}
+
+apply_profile() {
+  local mode effective
+  mode="$(read_mode)"
+  effective="$(detect_effective "${mode}")"
+
+  if [[ "${effective}" == "handheld" ]]; then
+    hyprctl --batch "keyword general:gaps_in 4; keyword general:gaps_out 6; keyword decoration:rounding 12; keyword decoration:blur:enabled false" >/dev/null 2>&1 || true
+    omarchy dock visibility always >/dev/null 2>&1 || true
+    omarchy display text size 13 >/dev/null 2>&1 || true
+  else
+    hyprctl --batch "keyword general:gaps_in 6; keyword general:gaps_out 10; keyword decoration:rounding 10; keyword decoration:blur:enabled true" >/dev/null 2>&1 || true
+    omarchy dock visibility first-app >/dev/null 2>&1 || true
+    omarchy display text size 11 >/dev/null 2>&1 || true
+  fi
+  echo "mode=${mode} active=${effective}"
+}
+
+watch_monitors() {
+  apply_profile || true
+  local sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock"
+  [[ -S "${sock}" ]] || exit 0
+  python3 - "${sock}" <<'PY'
+import socket, subprocess, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+buf = ""
+while True:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    buf += chunk.decode("utf-8", "ignore")
+    while "\n" in buf:
+        line, buf = buf.split("\n", 1)
+        if line.startswith(("monitoradded>>", "monitorremoved>>")):
+            subprocess.run(["/usr/local/bin/nord-adaptive-profile", "apply"], check=False)
+PY
+}
+
+case "${1:-apply}" in
+  apply) apply_profile ;;
+  get)
+    m="$(read_mode)"
+    echo "mode=${m} active=$(detect_effective "${m}")"
+    ;;
+  set)
+    case "${2:-}" in
+      auto|handheld|workstation)
+        write_mode "$2"
+        apply_profile
+        ;;
+      *) echo "Usage: $0 set auto|handheld|workstation" >&2; exit 2 ;;
+    esac
+    ;;
+  watch) watch_monitors ;;
+  *) echo "Usage: $0 [apply|get|set auto|handheld|workstation|watch]" >&2; exit 2 ;;
+esac
