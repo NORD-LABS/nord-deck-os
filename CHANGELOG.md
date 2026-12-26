@@ -7,6 +7,20 @@ versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **NØRD SECURE BOOT** (optional, never enabled automatically; each user generates unique keys):
+  - Dual-boot setup script (`scripts/nord-eac-setup.sh`), one-shot EAC boot helper (`scripts/nord-eac-boot.sh`), rollback script (`scripts/nord-eac-rollback.sh`), post-upgrade pacman signature guard (`scripts/nord-eac-verify-signatures.sh` / `zzz-nord-eac-guard.hook`), and pre-signed rescue USB builder (`scripts/nord-eac-rescue-usb.sh`).
+  - Authenticated encryption (AEAD via `age` ChaCha20-Poly1305 + scrypt, with `gpg` AES-256 OCB fallback) for local Secure Boot key backups.
+  - Automated CI suites: `EAC AEAD crypto & signature guard` and 6-phase `EAC QEMU OVMF Secure Boot + swtpm` (4/4 GitHub Actions jobs passing).
+  - Physical validation on Steam Deck LCD (Jupiter, BIOS `F7A0133`): Secure Boot active (`enabled (user)`), signed `linux-cachyos-deckify` default boot, Gaming Mode, Decky Loader `v4.0.0`, and pre-signed rescue USB booting under Secure Boot ON. *(CachyOS EAC kernel under Secure Boot ON, `eac-status`, and live Fortnite attestation test pending.)*
+- Switched ISO & installed kernel to `linux-cachyos-deckify` (native Valve EC/fan/panel patches).
+- Staged optional NØRD SECURE BOOT helper scripts into `/usr/share/nord/secure-boot/` in the ISO profile.
+
+### Security
+- Sanitized public repository files: removed personal local paths, private IPs, hardware serials (moved to gitignored `usb-exclude.list.local`), and personal Owner GUIDs.
+
+## [0.1.0-alpha.1] - 2026-12-26
+
+### Added
 - Initial archiso profile (`profile/`) based on `releng`, UEFI-only
   (systemd-boot), zstd squashfs.
 - Gaming Mode: dedicated Gamescope session launching the official Steam

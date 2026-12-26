@@ -22,18 +22,22 @@ echo
 # The user's external Unreal Engine SSD is listed here by stable udev ID
 # (ID_SERIAL as seen in /dev/disk/by-id/). One pattern per line.
 EXCLUDE_FILE="${REPO_DIR}/usb-exclude.list"
+EXCLUDE_LOCAL="${REPO_DIR}/usb-exclude.list.local"
 touch "${EXCLUDE_FILE}"
 
 is_excluded() {
-  local dev="$1" id
+  local dev="$1" id f
   for id in /dev/disk/by-id/usb-*; do
     [[ -e "${id}" ]] || continue
     if [[ "$(readlink -f "${id}")" == "${dev}" ]]; then
       local base; base="$(basename "${id}")"
-      while IFS= read -r pat; do
-        [[ -n "${pat}" && ! "${pat}" =~ ^# ]] || continue
-        [[ "${base}" == *"${pat}"* ]] && return 0
-      done < "${EXCLUDE_FILE}"
+      for f in "${EXCLUDE_FILE}" "${EXCLUDE_LOCAL}"; do
+        [[ -f "${f}" ]] || continue
+        while IFS= read -r pat; do
+          [[ -n "${pat}" && ! "${pat}" =~ ^# ]] || continue
+          [[ "${base}" == *"${pat}"* ]] && return 0
+        done < "${f}"
+      done
     fi
   done
   return 1

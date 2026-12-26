@@ -53,8 +53,15 @@ radio present (IMC Networks), service off by default in live env.
 
 1. **No steamos-manager** → QAM lacks Valve's TDP/framerate sliders and
    BIOS/dock update UI. Mitigations: ryzenadj, PowerTools, fwupd.
-2. **Secure Boot**: not supported by Deck firmware → no EAC v2 titles
-   (Fortnite). See fortnite-report.md.
+2. **NØRD SECURE BOOT (optional EAC Linux v2 path)**: Secure Boot ON is
+   physically validated on Steam Deck LCD (Jupiter, BIOS `F7A0133`) with
+   signed `linux-cachyos-deckify` as default entry, Gaming Mode + Decky
+   Loader `v4.0.0`, and pre-signed rescue USB booting under Secure Boot ON.
+   However, Steam Deck is not officially supported by Valve or Epic for
+   EAC Linux v2 (`IOMMU_GROUPS=0` on `F7A0133`; Epic documents a handheld
+   exception), and `linux-cachyos-eac` under Secure Boot ON + live Fortnite
+   attestation are not yet declared passing. See
+   `docs/reviews/nord-secure-boot-final-gate.md`.
 3. **steamdeck-dkms pins kernel compatibility**: if a future Arch kernel
    breaks the DKMS build, EC sensors/fan regress until upstream fixes it.
 

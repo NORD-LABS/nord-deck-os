@@ -3,39 +3,41 @@
 Status legend: ✅ done · 🔄 in progress · 📋 planned
 (Only genuinely finished work is marked done.)
 
-## Phase 1 — Bootable ISO 🔄
+## Phase 1 — Bootable ISO ✅
 - [x] archiso profile with UEFI/systemd-boot
-- [x] Full gaming + desktop package set
+- [x] Full gaming + desktop package set (`linux-cachyos-deckify`)
 - [x] Reproducible build script, checksums, logs
-- [ ] ISO boots in QEMU validation — target: v0.1.0-alpha.1
-- [ ] Live Gaming Mode test entry
+- [x] ISO boots in QEMU validation — released as `v0.1.0-alpha.1`
+- [x] Live Gaming Mode validated on physical Steam Deck LCD
 
 ## Phase 2 — Steam Deck LCD hardware support 🔄
-- [x] steamdeck-dkms (EC/fan/charge limit), steamdeck-dsp (audio),
-      jupiter-fan-control, steam-powerbuttond, udev rules
-- [ ] Physical validation checklist passed on real hardware
-- [ ] TDP/GPU controls verified (ryzenadj)
+- [x] `linux-cachyos-deckify` (EC/fan/panel patches), `steamdeck-dsp` (audio),
+      `jupiter-fan-control`, `steam-powerbuttond`, udev rules
+- [x] Physical validation checklist passed on real hardware (BIOS `F7A0133`)
+- [ ] TDP/GPU controls verified (`ryzenadj`)
 
-## Phase 3 — Gaming Mode integration 🔄
+## Phase 3 — Gaming Mode integration ✅
 - [x] Gamescope session + Steam `-gamepadui -steamos3`
 - [x] greetd autologin into Gaming Mode
-- [ ] Steam Input / gyro / rear buttons verified on hardware
-- [ ] Switch-to-Desktop flow verified
+- [x] Steam Input / gyro / rear buttons / controllers verified on hardware
+- [x] Switch-to-Desktop flow verified
 
-## Phase 4 — Omarchy desktop integration 🔄
+## Phase 4 — Omarchy desktop integration ✅
 - [x] Hyprland session via UWSM, squeekboard OSK
-- [ ] Touchscreen verified, Return-to-Gaming-Mode launcher
-- [ ] Theme/wallpaper branding applied
+- [x] Touchscreen verified, Return-to-Gaming-Mode launcher
+- [x] Theme/wallpaper branding applied
 
-## Phase 5 — Decky Loader compatibility 📋
-- [x] First-boot Decky install (official installer)
+## Phase 5 — Decky Loader compatibility 🔄
+- [x] Official Decky Loader `v4.0.0` installed and active (`plugin_loader.service`)
 - [ ] Verify plugin set: CSS Loader, Audio Loader, PowerTools, UnifiDeck,
       Decky Sunshine, Decky-Framegen, MagicPods
 
-## Phase 6 — Installation and recovery 🔄
+## Phase 6 — Installation, recovery & NØRD SECURE BOOT 🔄
 - [x] Guided installer with safety confirmations, offline mode
 - [x] Recovery menu + docs
-- [ ] End-to-end install test on the Deck (after backup completes)
+- [x] End-to-end physical install validated on Steam Deck LCD NVMe
+- [x] **NØRD SECURE BOOT** (optional): Secure Boot ON validated on Jupiter `F7A0133` with signed `deckify` default entry + pre-signed rescue USB booting under Secure Boot ON + 4/4 CI (QEMU OVMF + `swtpm` + `age` AEAD)
+- [ ] Physical validation of `linux-cachyos-eac` under Secure Boot ON + `eac-status` + live Fortnite test
 
 ## Phase 7 — Performance optimization 📋
 - [ ] Shader compilation and frame pacing review

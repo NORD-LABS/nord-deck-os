@@ -27,13 +27,18 @@ if ! pacman -Q omarchy-keyring >/dev/null; then
   exit 1
 fi
 
-# Stage docs and package manifest into the live image
-mkdir -p "${PROFILE}/airootfs/usr/share/nord/docs"
+# Stage docs, package manifest, and optional NØRD SECURE BOOT helper scripts
+mkdir -p "${PROFILE}/airootfs/usr/share/nord/docs" "${PROFILE}/airootfs/usr/share/nord/secure-boot"
 cp -f "${REPO_DIR}/profile/packages.x86_64" \
       "${PROFILE}/airootfs/usr/share/nord/packages.x86_64"
 if compgen -G "${REPO_DIR}/docs/*.md" > /dev/null; then
   cp -f "${REPO_DIR}/docs/"*.md "${PROFILE}/airootfs/usr/share/nord/docs/"
 fi
+for s in nord-eac-setup.sh nord-eac-boot.sh nord-eac-rollback.sh \
+         nord-eac-rescue-usb.sh nord-eac-verify-signatures.sh; do
+  [[ -f "${REPO_DIR}/scripts/${s}" ]] && \
+    install -Dm0755 "${REPO_DIR}/scripts/${s}" "${PROFILE}/airootfs/usr/share/nord/secure-boot/${s}"
+done
 
 echo "Building NØRD DECK OS — logging to ${LOG}"
 echo "Started: $(date -Is)" | tee "${LOG}"
@@ -74,7 +79,9 @@ if [[ -d "${CACHE_SRC}" ]]; then
   done
   echo "Staged ${staged} packages into the offline cache"
 fi
-sed "/^\\[options\\]$/a GPGDir = $keys" "$3/pacman.conf" > "$tmp/pacman.conf"
+sed -e "/^\\[options\\]$/a GPGDir = $keys" \
+    -e "s|@NORD_LOCAL_REPO@|$4/local-repo|g" \
+    "$3/pacman.conf" > "$tmp/pacman.conf"
 mkarchiso -v -C "$tmp/pacman.conf" -w "$1" -o "$2" "$3"
 BUILD
 

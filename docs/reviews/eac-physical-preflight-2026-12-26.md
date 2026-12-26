@@ -1,6 +1,6 @@
 # Préparation physique pré-enrôlement (Secure Boot OFF) — Steam Deck LCD Jupiter — 2026-12-26
 
-Résultats effectifs sur le matériel physique (`nord-deck`, `192.168.2.62`, Jupiter BIOS `F7A0133`).
+Résultats effectifs sur le matériel physique (`nord-deck`, Jupiter BIOS `F7A0133`).
 **Aucun enrôlement de clés Secure Boot et aucune modification firmware n'ont été effectués (`Setup Mode: Enabled`, `Secure Boot: Disabled`).**
 
 ## 1. Backup ESP & libération d'espace `/boot`
@@ -28,7 +28,7 @@ Vérification `nord-eac-verify-signatures` (installé dans `/usr/local/bin/` + `
 - `/boot/EFI/systemd/systemd-bootx64.efi` : **1 signature unique CachyOS EAC CA** ✅
 - `/boot/EFI/BOOT/BOOTX64.EFI` : **1 signature unique CachyOS EAC CA** ✅
 - `/boot/vmlinuz-linux-cachyos-eac` : **1 signature unique CachyOS EAC CA** ✅
-- `/boot/vmlinuz-linux-cachyos-deckify` : **signé clé locale `sbctl`** (Owner GUID `b267072c-a5ed-42ac-9f8a-cbfbb58e46b3`) ✅
+- `/boot/vmlinuz-linux-cachyos-deckify` : **signé clé locale `sbctl`** (clé unique générée par utilisateur) ✅
 
 ## 3. Exception IOMMU pour handhelds (Epic Games)
 
@@ -64,8 +64,8 @@ Vérification `nord-eac-verify-signatures` (installé dans `/usr/local/bin/` + `
     2. Mac (repo, gitignored) : `~/nord-deck-os/secrets/sbctl-keys.tar.age` (`0600`)
     3. Mac (copie indépendante) : `~/Documents/NORD-DECK-KEYS-BACKUP/sbctl-keys.tar.age` (`0600`)
     4. Clé USB de secours (partition ESP) : `/sbctl-keys.tar.age`
-- **Clé USB de secours signée (`Kingston DataTraveler 3.0`, 28,9 Gio, série `E0D55EA574BB1711293B0E2D`) :**
-  - Écrite via chemin stable `/dev/disk/by-id/usb-Kingston_DataTraveler_3.0_E0D55EA574BB1711293B0E2D-0:0`.
+- **Clé USB de secours signée (`Kingston DataTraveler 3.0`, 28,9 Gio) :**
+  - Écrite via chemin stable `/dev/disk/by-id/usb-Kingston_DataTraveler_3.0_<serial>-0:0`.
   - **6 binaires PE/COFF signés et vérifiés (`sbverify`)** avec la clé locale `sbctl` du Deck (sans `-s`) : `BOOTx64.EFI`, `BOOTIA32.EFI`, `shellx64.efi`, `memtest86ia32.efi`, `memtest86x64.efi`, `vmlinuz-linux-cachyos-deckify`.
   - Outils autonomes embarqués sur l'ESP : `sbctl-keys.tar.age` (31 K), `sbctl.zst` (3,2 M), `age.zst` (1,7 M), `RESCUE-CLEAR-PK.sh` (1,3 K).
   - **Vérification SHA-256 bit-à-bit post-écriture :**
@@ -74,14 +74,14 @@ Vérification `nord-eac-verify-signatures` (installé dans `/usr/local/bin/` + `
 
 ## 6. Test physique de la clé USB de secours & récupération hors-ligne (2026-12-26, Secure Boot OFF)
 
-Test exécuté sur le Steam Deck LCD via `efibootmgr --bootnext 0001` (one-shot temporaire vers `KingstonDataTraveler 3.0`, série `E0D55EA574BB1711293B0E2D`, sans aucun `sbctl reset` ni modification UEFI) :
+Test exécuté sur le Steam Deck LCD via `efibootmgr --bootnext 0001` (one-shot temporaire vers `KingstonDataTraveler 3.0`, sans aucun `sbctl reset` ni modification UEFI) :
 
 - **Démarrage UEFI physique de la clé USB :** `BootCurrent: 0001`, `KERNEL=7.3.9-1-cachyos-deckify`, `ROOT_FS=overlay airootfs` (`archisosearchuuid=2026-12-26-14-32-27-00`) — **PASS** ✅
 - **Outils hors-ligne embarqués sur l'ESP (`-part2`, monté en lecture seule) :**
   - `sbctl.zst` décompressé → `sbctl 0.18` fonctionnel ✅
   - `age.zst` décompressé → `age 1.4.0` fonctionnel ✅
 - **Déchiffrement AEAD en RAM uniquement (`/tmp/rescue-verify-*`, supprimé immédiatement après test) :**
-  - `age -d` de `sbctl-keys.tar.age` → `RESTORED_FILES_IN_RAM_OK=yes`, `RESTORED_GUID=b267072c-a5ed-42ac-9f8a-cbfbb58e46b3` (PK/KEK/db + `cachyos-eac-ca.der` tous intacts) ✅
+  - `age -d` de `sbctl-keys.tar.age` → `RESTORED_FILES_IN_RAM_OK=yes`, `GUID` restauré vérifié (PK/KEK/db + `cachyos-eac-ca.der` tous intacts) ✅
 - **Correspondance des clés restaurées en RAM avec les signatures existantes (`sbverify`) :**
   - USB `/EFI/BOOT/BOOTx64.EFI` vs `db.pem` restauré : **`Signature verification OK`** ✅
   - USB `/arch/boot/x86_64/vmlinuz-linux-cachyos-deckify` vs `db.pem` restauré : **`Signature verification OK`** ✅

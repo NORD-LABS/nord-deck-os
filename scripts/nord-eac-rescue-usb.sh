@@ -23,6 +23,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXCLUDE_FILE="${REPO_DIR}/usb-exclude.list"
+EXCLUDE_LOCAL="${REPO_DIR}/usb-exclude.list.local"
 SBCTL_DIR="/var/lib/sbctl"
 SBCTL_DB_CERT="${SBCTL_DIR}/keys/db/db.pem"
 
@@ -65,16 +66,18 @@ fi
 
 # --- Safety checks on target device -----------------------------------------
 is_excluded() {
-  local dev="$1" id base pat
-  [[ -f "${EXCLUDE_FILE}" ]] || return 1
+  local dev="$1" id base pat f
   for id in /dev/disk/by-id/usb-*; do
     [[ -e "${id}" ]] || continue
     if [[ "$(readlink -f "${id}")" == "${dev}" ]]; then
       base="$(basename "${id}")"
-      while IFS= read -r pat; do
-        [[ -n "${pat}" && ! "${pat}" =~ ^# ]] || continue
-        [[ "${base}" == *"${pat}"* ]] && return 0
-      done < "${EXCLUDE_FILE}"
+      for f in "${EXCLUDE_FILE}" "${EXCLUDE_LOCAL}"; do
+        [[ -f "${f}" ]] || continue
+        while IFS= read -r pat; do
+          [[ -n "${pat}" && ! "${pat}" =~ ^# ]] || continue
+          [[ "${base}" == *"${pat}"* ]] && return 0
+        done < "${f}"
+      done
     fi
   done
   return 1

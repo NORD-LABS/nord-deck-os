@@ -65,7 +65,7 @@ done
 #    build-host path of the local repo: point it at the copy staged in
 #    the image instead.
 sed -i '/^GPGDir = /d' /etc/pacman.conf
-sed -i 's|file:///home/theodorebeaupre/nord-deck-os/local-repo|file:///opt/nord-local-repo|' /etc/pacman.conf
+sed -i 's|file://.*/local-repo|file:///opt/nord-local-repo|' /etc/pacman.conf
 
 echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 

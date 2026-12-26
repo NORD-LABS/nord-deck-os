@@ -34,7 +34,7 @@
    - `/boot/EFI/systemd/systemd-bootx64.efi` : **1 signature unique `CachyOS EAC CA`**
    - `/boot/EFI/BOOT/BOOTX64.EFI` : **1 signature unique `CachyOS EAC CA`**
    - `/boot/vmlinuz-linux-cachyos-eac` : **1 signature unique `CachyOS EAC CA`**
-   - `/boot/vmlinuz-linux-cachyos-deckify` : **signé clé locale `sbctl`** (`Owner GUID: b267072c-a5ed-42ac-9f8a-cbfbb58e46b3`)
+   - `/boot/vmlinuz-linux-cachyos-deckify` : **signé clé locale `sbctl`** (clé unique générée sur la machine)
    - `/boot/vmlinuz-linux` : **signé clé locale `sbctl`**
    - Protection mises à jour : `/etc/pacman.d/hooks/zzz-nord-eac-guard.hook` + `systemd-boot-update.service` activé + hooks Limine masqués.
 2. **Authenticité du certificat officiel `CachyOS EAC CA` :**
@@ -50,7 +50,7 @@
 4. **Sauvegarde complète de l'ESP (`/boot`) — 2/2 SHA-256 identiques :**
    - SHA-256 : `6c220baa6f1fe6693376e43f9399cdc89dd1a66fbbfcccc912ddf118f3f72155` (498 MiB, Deck + Mac `secrets/`).
    - Sauvegarde gaming microSD : 24/24 archives SHA-256 validées (checkpoint `0ab1c94`).
-5. **Clé USB de secours signée (`Kingston DataTraveler 3.0`, série `E0D55EA574BB1711293B0E2D`) :**
+5. **Clé USB de secours signée (`Kingston DataTraveler 3.0`, 28,9 Gio) :**
    - 6 binaires PE/COFF signés et vérifiés (`sbverify`), outils hors-ligne présents (`sbctl.zst` 3,2 M, `age.zst` 1,7 M, `RESCUE-CLEAR-PK.sh` 1,3 K).
    - Démarrage UEFI physique testé sous Secure Boot OFF (`BootCurrent: 0001`), déchiffrement AEAD en RAM validé et correspondance des 5 signatures USB + NVMe vérifiée.
 6. **Outil `eac-status` :** non encore présent sur le Deck (`EAC_STATUS_BIN=not-installed`). À installer proprement depuis la source officielle CachyOS avant l'étape 6 du déploiement.
