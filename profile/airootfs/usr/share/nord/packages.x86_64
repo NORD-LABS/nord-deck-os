@@ -160,6 +160,9 @@ fuse2
 jq
 zenity
 unzip
+# Entropy for headless boots — pacman-init/sshd key generation stalls
+# for minutes on the Deck without it
+haveged
 
 # Desktop (Omarchy + Hyprland)
 omarchy

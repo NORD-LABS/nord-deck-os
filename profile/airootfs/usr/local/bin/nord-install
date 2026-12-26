@@ -178,6 +178,7 @@ rm -f /etc/systemd/system/multi-user.target.wants/getty@tty1.service
 systemctl enable greetd.service
 systemctl enable nord-firstboot.service
 systemctl enable steam-powerbuttond.service
+systemctl enable haveged.service
 systemctl enable NetworkManager.service
 systemctl disable systemd-networkd.service systemd-resolved.service 2>/dev/null || true
 systemctl enable bluetooth.service
