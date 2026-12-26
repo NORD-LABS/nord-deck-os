@@ -15,6 +15,10 @@ flatpak remote-add --if-not-exists flathub \
 # python-vdf/python-steam dependency chain is broken upstream (2026-12).
 flatpak install -y --noninteractive flathub net.davidotek.pupgui2 || true
 
+# Apply the NØRD theme for the deck user (best effort; can be rerun in
+# Desktop Mode with: omarchy theme set nord)
+sudo -u deck omarchy theme set nord >/dev/null 2>&1 || true
+
 # Decky Loader: official installer, fetched at first boot rather than
 # vendored, so the Deck always gets a release matching its Steam client.
 if [[ ! -x /usr/bin/decky-loader ]] && [[ ! -f /home/deck/homebrew/services/PluginLoader ]]; then

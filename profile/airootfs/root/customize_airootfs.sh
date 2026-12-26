@@ -58,6 +58,10 @@ for hook in omarchy-splash-hold.service omarchy-shutdown-splash.service; do
   ln -sf /dev/null "/etc/systemd/system/${hook}"
 done
 
+# 6. The build-time GPGDir (temporary keyring used to verify packages)
+#    must not leak into the target system's pacman.conf.
+sed -i '/^GPGDir = /d' /etc/pacman.conf
+
 echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 
 # 4. Brand the live environment as NØRD DECK OS (os-release is shipped by

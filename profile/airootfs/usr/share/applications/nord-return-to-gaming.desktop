@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Return to Gaming Mode
+Comment=Switch back to the Steam Gaming Mode session
+Exec=/usr/local/bin/nord-session-select gaming
+Icon=applications-games
+Type=Application
+Terminal=true
+Categories=Game;
+Keywords=gaming;steam;gamescope;

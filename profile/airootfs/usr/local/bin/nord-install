@@ -157,6 +157,7 @@ for path in \
   /usr/local/bin/nord-recovery \
   /usr/share/wayland-sessions/nord-gaming.desktop \
   /usr/share/wayland-sessions/nord-desktop.desktop \
+  /usr/share/applications/nord-return-to-gaming.desktop \
   /usr/share/nord \
   /opt/nord-local-repo; do
   [[ -e "${path}" ]] || continue
