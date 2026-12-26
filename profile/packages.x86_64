@@ -160,6 +160,9 @@ fuse2
 jq
 zenity
 unzip
+# Qt WebP/etc image plugins — without them the Omarchy shell cannot
+# decode theme backgrounds (QQuickImage "Unsupported image format")
+qt6-imageformats
 # Entropy for headless boots — pacman-init/sshd key generation stalls
 # for minutes on the Deck without it
 haveged
