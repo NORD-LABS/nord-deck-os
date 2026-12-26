@@ -2,174 +2,253 @@
 
 ![NØRD DECK OS — The handheld experience. Reimagined.](assets/branding/hero-banner.svg)
 
-**The handheld experience. Reimagined.**
+<br />
 
-An Omarchy-powered Linux distribution built for the Steam Deck, combining
-Steam Gaming Mode with a modern Hyprland desktop.
+[![Status](https://img.shields.io/badge/Status-Alpha%20·%20Hardware%20Validated-2E7CFF?style=for-the-badge&labelColor=0A1628)](docs/hardware-matrix.md)
+[![Base](https://img.shields.io/badge/Base-Arch%20Linux-1793D1?style=for-the-badge&logo=archlinux&logoColor=F2F6FC&labelColor=0A1628)](https://archlinux.org)
+[![Desktop](https://img.shields.io/badge/Desktop-Omarchy%20·%20Hyprland-2E7CFF?style=for-the-badge&logo=hyprland&logoColor=F2F6FC&labelColor=0A1628)](https://omarchy.org)
+[![Kernel](https://img.shields.io/badge/Kernel-linux--cachyos--deckify-0A1628?style=for-the-badge&logo=linux&logoColor=2E7CFF&labelColor=060D18)](docs/deck-hardware-findings.md)
+[![Target](https://img.shields.io/badge/Hardware-Steam%20Deck%20LCD-F2F6FC?style=for-the-badge&logo=steamdeck&logoColor=2E7CFF&labelColor=0A1628)](docs/hardware-matrix.md)
+[![License](https://img.shields.io/badge/License-GPL--3.0-8FA3C4?style=for-the-badge&labelColor=0A1628)](LICENSE)
 
-[Getting Started](docs/getting-started.md) ·
-[Installation](docs/install-guide.md) ·
-[Hardware Support](docs/hardware-matrix.md) ·
-[Roadmap](ROADMAP.md) ·
-[Contributing](CONTRIBUTING.md)
+<h3><strong>The handheld experience. Reimagined.</strong></h3>
+
+<p>
+  An <strong>Omarchy-powered Arch Linux</strong> distribution crafted for the Steam Deck — combining<br />
+  Valve's real <strong>Gamescope Gaming Mode</strong> with a blazing-fast <strong>Hyprland</strong> desktop.
+</p>
+
+<p>
+  <a href="#-why-nørd-deck-os-over-steamos"><strong>Why NØRD DECK OS?</strong></a> ·
+  <a href="#-two-personalities-one-machine">Dual Mode</a> ·
+  <a href="#-architecture">Architecture</a> ·
+  <a href="#-hardware-compatibility">Hardware</a> ·
+  <a href="#-build--install">Build &amp; Install</a> ·
+  <a href="#-roadmap">Roadmap</a> ·
+  <a href="docs/getting-started.md">Docs</a>
+</p>
 
 </div>
 
 ---
 
 > [!WARNING]
-> **Development status: alpha.** Installed and running on a real Steam
-> Deck LCD since 2026-12-26: Gaming Mode (Gamescope + Steam GamepadUI),
-> Desktop Mode (Hyprland), session switching both directions, fan/EC,
-> touchscreen, gyro, internal audio and Wi-Fi all validated on hardware.
-> This is still a young project — see [Known Issues](docs/known-issues.md).
+> **Development status: Alpha (hardware-validated).** Installed and running on a real **Steam Deck LCD (Aerith)** since `2026-12-26`: Gaming Mode (Gamescope + Steam GamepadUI), Desktop Mode (Hyprland), bidirectional session switching, EC/fan control, touchscreen, gyro, internal DSP audio, and Wi-Fi are all validated on physical hardware. This is an active, young project — review [Known Issues](docs/known-issues.md) before installing.
 
-## What is this?
+---
 
-NØRD DECK OS turns a Steam Deck LCD into a dual-personality machine:
+## ⚡ Two Personalities. One Machine.
 
-- **Gaming Mode** — the actual SteamOS experience: the official Valve
-  Steam client running the full gamepad UI inside a dedicated **Gamescope**
-  session, with autologin, Steam Input, the Quick Access Menu and
-  controller-first navigation. Not Big Picture in a window — a real
-  session compositor, the way SteamOS does it.
-- **Desktop Mode** — stock **Omarchy**: Hyprland, the Omarchy shell,
-  themes and animations, touchscreen support and an on-screen keyboard.
+NØRD DECK OS turns your Steam Deck into a true dual-mode handheld without compromising either side:
 
-One command switches between them, in both directions.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎮 Gaming Mode</h3>
+      <p><strong>The authentic console experience — zero emulation layers.</strong></p>
+      <ul>
+        <li>Official Valve Steam client running <code>-gamepadui -steamos3</code> inside a dedicated <strong>Gamescope</strong> micro-compositor session</li>
+        <li>Instant autologin via <code>greetd</code>, controller-first navigation, Steam Input, gyro, rear paddles (L4/R4/L5/R5), and Quick Access Menu</li>
+        <li>Not Big Picture in a window — a real session compositor, exactly like SteamOS</li>
+        <li>Pre-wired for <strong>Decky Loader</strong>, <strong>Heroic</strong>, <strong>Lutris</strong>, <strong>MangoHud</strong>, <strong>GameMode</strong>, <strong>Moonlight</strong>, and <strong>Sunshine</strong></li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ Desktop Mode</h3>
+      <p><strong>Stock Omarchy — a modern Wayland workstation in your hands.</strong></p>
+      <ul>
+        <li>Powered by <strong>Hyprland</strong> (via <code>uwsm</code>) and the <strong>Omarchy</strong> shell (Quickshell)</li>
+        <li>Crisp themes, smooth animations, and animated video wallpapers via <code>owe</code></li>
+        <li>Native touchscreen support, automatic LCD orientation, and <code>squeekboard</code> Wayland on-screen keyboard</li>
+        <li>Full mutable <strong>Arch Linux</strong> environment — <code>pacman</code>, AUR, Flatpak, SSH, dev tools, and zero read-only rootfs friction</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
+Switch between modes in either direction — from Steam's **"Switch to Desktop"** menu, the **"Return to Gaming Mode"** desktop launcher, or a single command:
+
+```sh
+nord-session-select gaming     # → Gamescope + Steam GamepadUI
+nord-session-select desktop    # → Omarchy + Hyprland desktop
 ```
-nord-session-select gaming     # → Gaming Mode
-nord-session-select desktop    # → Omarchy desktop
+
+---
+
+## 🏆 Why NØRD DECK OS over SteamOS?
+
+SteamOS is a fantastic console OS — right up until you want to **actually own your hardware**. Its immutable read-only filesystem wipes system changes on every update, its Arch base is frozen months behind upstream, and Desktop Mode drops you into a heavy KDE Plasma session that wasn't built for speed or minimalism.
+
+**NØRD DECK OS keeps everything that makes SteamOS great in Gaming Mode, and replaces everything that holds it back.**
+
+| Dimension | NØRD DECK OS | SteamOS |
+| :--- | :--- | :--- |
+| **Gaming Mode** | ✅ Real `gamescope` session + official `steam -gamepadui -steamos3` | ✅ Real `gamescope` session + official `steam -gamepadui` |
+| **Desktop Environment** | ⚡ **Omarchy + Hyprland** — lightweight Wayland tiling, fluid animations, modern themes & video wallpapers | 🐢 **KDE Plasma** — traditional, heavier desktop shell |
+| **System Ownership** | 🔓 **Mutable Arch Linux** — install packages with `pacman`/AUR, configure `/etc`, nothing gets wiped on update | 🔒 **Immutable rootfs** — `steamos-readonly disable` breaks or resets on every OS update |
+| **Package & Driver Freshness** | 🚀 **Rolling release** — latest Mesa/RADV, Vulkan, PipeWire, Wayland, and CLI/dev tooling | 📦 **Frozen snapshot (`holo`)** — lags behind upstream Linux graphics and tooling |
+| **Kernel** | ⚙️ **`linux-cachyos-deckify`** — modern CachyOS Handheld kernel with scheduler tuning + Valve EC/fan/panel patches built in | 🧩 **`linux-neptune`** — older Valve-maintained kernel branch |
+| **Gaming Ecosystem Out of the Box** | 🎯 Steam, Decky Loader, Heroic, Lutris, MangoHud, GameMode, Moonlight, Sunshine, ProtonUp-Qt, EmuDeck deps | 🎮 Steam + Discover/Flatpak (manual setup for most tools) |
+| **EAC Linux v2 / Fortnite Path** | 🧪 **Optional reversible dual-boot** (`linux-cachyos-eac` + Secure Boot) fully documented & scripted (no bypass) | ❌ No Secure Boot / no EAC Linux v2 path |
+| **Build & Recovery Transparency** | 🛠️ **100% open `archiso` recipe**, reproducible local builds, offline install cache, `ERASE-INTERNAL` guard & `nord-recovery` | 🧊 Opaque recovery image |
+| **Honest Trade-offs** | ⚠️ Alpha; no `steamos-manager` yet (use Gamescope limiter / `ryzenadj` / PowerTools); OLED is Phase 8 | ✅ Official Valve support; OLED, HDR & QAM TDP/BIOS UI out of the box |
+
+### What that means in practice
+
+1. **Zero-compromise Gaming Mode** — You don't trade away Valve's GamepadUI, Steam Input, haptics, gyro, or Gamescope frame pacing. You get the real thing.
+2. **No more "update wiped my setup" tax** — Install VPNs, Tailscale, Sunshine, dev toolchains, custom udev rules, or AUR packages once. They stay.
+3. **A desktop you actually want to dock** — Plug your Deck into a monitor and keyboard and you have a sleek, fast **Omarchy / Hyprland** Linux workstation instead of a sluggish fallback desktop.
+4. **Modern handheld kernel** — `linux-cachyos-deckify` eliminates the boot stalls and SPI log spam seen on vanilla mainline while keeping Valve's EC, fan, and panel support native.
+5. **Built for safety** — The installer refuses to touch microSD cards, demands typing `ERASE-INTERNAL` before partitioning NVMe, caches packages for offline installs, and leaves Valve's official SteamOS recovery always one USB stick away.
+
+---
+
+## 🧱 Architecture
+
+```mermaid
+flowchart TB
+    BOOT["systemd-boot (UEFI)"]
+    GREETD["greetd (autologin · deck)"]
+    LAUNCH["nord-session-launcher<br/>reads /etc/nord/session.conf"]
+    TUI["tuigreet<br/>(manual session pick on logout)"]
+
+    GM["🎮 Gaming Mode<br/>gamescope → steam -gamepadui -steamos3"]
+    DM["🖥️ Desktop Mode<br/>uwsm → Hyprland + Omarchy Shell + squeekboard"]
+
+    HW["⚙️ Hardware Layer · Steam Deck LCD (Aerith)<br/>linux-cachyos-deckify · steamdeck-dsp · jupiter-fan-control · steam-powerbuttond · ryzenadj"]
+    BASE["🐧 Base · Arch Linux (core/extra/multilib) + Omarchy + nord-local"]
+
+    BOOT --> GREETD
+    GREETD -->|initial_session| LAUNCH
+    GREETD -.->|on logout| TUI
+    LAUNCH -->|session=gaming| GM
+    LAUNCH -->|session=desktop| DM
+    GM --> HW
+    DM --> HW
+    HW --> BASE
+
+    style BOOT fill:#0A1628,stroke:#2E7CFF,color:#F2F6FC
+    style GREETD fill:#0A1628,stroke:#2E7CFF,color:#F2F6FC
+    style LAUNCH fill:#0B1830,stroke:#2E7CFF,color:#F2F6FC
+    style TUI fill:#060D18,stroke:#8FA3C4,color:#8FA3C4
+    style GM fill:#0B1830,stroke:#2E7CFF,color:#F2F6FC
+    style DM fill:#0B1830,stroke:#2E7CFF,color:#F2F6FC
+    style HW fill:#060D18,stroke:#8FA3C4,color:#F2F6FC
+    style BASE fill:#060D18,stroke:#8FA3C4,color:#F2F6FC
 ```
 
-## Architecture
+Full architectural breakdown and package list live in [docs/architecture.md](docs/architecture.md) and [docs/driver-manifest.md](docs/driver-manifest.md).
 
-```
-systemd-boot → greetd ─ autologin → nord-session-launcher
-                 │                     │
-                 │        ┌────────────┴────────────┐
-                 │        ▼                         ▼
-                 │   Gaming Mode               Desktop Mode
-                 │   gamescope                 uwsm → Hyprland
-                 │   └─ steam                  └─ Omarchy shell
-                 │      -gamepadui                + squeekboard
-                 │      -steamos3
-                 └─ tuigreet (manual session pick on logout)
-```
+<details>
+<summary><strong>📦 What's included out of the box</strong> (click to expand)</summary>
 
-Hardware layer (Steam Deck LCD / Aerith): mainline kernel +
-`steamdeck-dkms` (EC sensors, fan, battery charge limit),
-`steamdeck-dsp` (speaker/mic DSP), `jupiter-fan-control`,
-`steam-powerbuttond` (short-press suspend), `ryzenadj` (TDP).
-Full detail in [docs/architecture.md](docs/architecture.md) and
-[docs/driver-manifest.md](docs/driver-manifest.md).
+- **Kernel & Hardware:** `linux-cachyos-deckify`, `linux-firmware`, `amd-ucode`, `steamdeck-dsp` (speaker/mic UCM & DSP), `jupiter-fan-control`, `steam-powerbuttond`, `ryzenadj`, `fwupd`, `99-steamdeck.rules`
+- **Graphics & Gaming:** `mesa` / `vulkan-radeon` (32 & 64-bit RADV + VA-API), `gamescope`, `steam`, `mangohud`, `gamemode`, `heroic-games-launcher-bin`, `lutris`, `wine-staging`, `moonlight-qt`, `sunshine-bin`, `flatpak` (+ ProtonUp-Qt & Decky Loader on first boot), EmuDeck prerequisites
+- **Desktop & Shell:** `omarchy`, `hyprland`, `uwsm`, `owe` (Omarchy Wallpaper Engine), `squeekboard`, `greetd` + `tuigreet`, `pipewire` / `wireplumber`, `networkmanager`, `bluez` / `bluetui`, `brightnessctl`
+- **Recovery Toolset:** `nord-recovery`, `btrfs-progs`, `cryptsetup`, `ddrescue`, `testdisk`, `smartmontools`, `nvme-cli`
 
-## Hardware compatibility
+</details>
 
-Target: **Steam Deck LCD (Aerith)**. Steam Deck OLED (Galileo) is
-**not supported yet** (Phase 8 on the [roadmap](ROADMAP.md)).
+---
 
-The full matrix — GPU, controller, gyro, rear buttons, audio, dock,
-suspend, TDP — with per-feature implementation notes and the physical
-validation checklist lives in
-[docs/hardware-matrix.md](docs/hardware-matrix.md). Nothing there is
-claimed working until it's verified on real hardware.
+## 📊 Project Status
+
+| Area | Status | Notes |
+| :--- | :---: | :--- |
+| **ISO Build** | ✅ | Reproducible `archiso` build; QEMU-validated (`2026-12-25/26`) |
+| **Gaming Mode** | ✅ | Validated on hardware (Gamescope + GamepadUI, LCD + docked TV) |
+| **Desktop Mode** | ✅ | Validated on hardware (Hyprland, LCD rotation, animated wallpaper) |
+| **Session Switching** | ✅ | Bidirectional (`Switch to Desktop` + desktop launcher + CLI) |
+| **Deck Hardware Layer** | ✅ | EC/fan/battery, touchscreen, gyro, internal audio & Wi-Fi validated |
+| **Installer** | ✅ | Validated end-to-end on hardware (offline cache + `ERASE-INTERNAL` guard) |
+| **Decky Loader** | 🔄 | First-boot installer integrated; individual plugins unaudited on hardware |
+| **Fortnite / EAC v2** | 🧪 | Conditional reversible dual-boot path documented; awaiting owner approval |
+| **Public Release ISO** | 🔄 | Repository public; first GitHub Release ISO after OLED & signing work |
+
+---
+
+## 🧩 Hardware Compatibility
+
+- **Supported now:** **Steam Deck LCD (Aerith)** — validated on real hardware.
+- **Planned:** **Steam Deck OLED (Galileo)** — **not supported yet** (Phase 8 on the [roadmap](ROADMAP.md)).
+
+Nothing is claimed working until verified on physical hardware. See the full feature-by-feature breakdown and validation checklist in [docs/hardware-matrix.md](docs/hardware-matrix.md).
 
 > [!NOTE]
-> **Fortnite on NØRD DECK OS: conditional.** EAC Linux v2 (live since Dec
-> 2026) requires Secure Boot + a distro-signed kernel. Our Deck passes 5 of
-> 8 requirements out of the box; the remaining three need a reversible
-> Secure Boot setup with the CachyOS EAC kernel as a separate boot entry.
-> Full analysis and pre-flight report:
-> [docs/fortnite-report.md](docs/fortnite-report.md) +
-> [docs/fortnite-eac-preflight.md](docs/fortnite-eac-preflight.md).
-> No anti-cheat bypass is provided or endorsed.
+> **Fortnite / EAC Linux v2: conditional path.** EAC Linux v2 (live since Dec 2026) requires Secure Boot + a distro-signed kernel. The Deck passes 5 of 8 requirements out of the box; the remaining three require a reversible Secure Boot setup with `linux-cachyos-eac` as a separate boot entry. Full pre-flight report: [docs/fortnite-report.md](docs/fortnite-report.md) & [docs/fortnite-eac-preflight.md](docs/fortnite-eac-preflight.md). **No anti-cheat bypass is provided or endorsed.**
 
-## Downloads
+---
 
-Prebuilt ISOs will be published as GitHub Releases
-(`NORD-DECK-OS-x86_64.iso` + `SHA256SUMS`) once a build passes hardware
-validation. **No public release exists yet** — build from source:
+## 🚀 Build & Install
+
+Prebuilt ISOs (`NORD-DECK-OS-x86_64.iso` + `SHA256SUMS`) will be published to **GitHub Releases** once hardware validation and package signing are complete. Until then, build directly from source on any Arch Linux host (`archiso`, ~15 GB free space, network):
 
 ```sh
 git clone https://github.com/NORD-LABS/nord-deck-os.git
 cd nord-deck-os
+
 ./scripts/build.sh        # → out/*.iso + SHA256SUMS + logs/
-./scripts/validate-vm.sh  # smoke-test boot in QEMU (UEFI)
-./scripts/write-usb.sh    # verified USB writer with safety guards
+./scripts/validate-vm.sh  # → UEFI smoke-test boot in QEMU
+./scripts/write-usb.sh    # → verified USB writer with safety guards
 ```
 
-Build requirements: an Arch Linux host with `archiso`, ~15 GB free disk,
-network. See [docs/getting-started.md](docs/getting-started.md).
+### Installing on your Steam Deck
 
-## Install
+Read the [Installation Guide](docs/install-guide.md) and complete the [Backup & Migration Plan](docs/backup-migration.md) first. The guided installer (`nord-install`) is built with hard safety rails:
 
-Read the [Installation Guide](docs/install-guide.md) and finish the
-[backup plan](docs/backup-migration.md) first. The installer:
+- **Hard-blocks microSD targets** so you can never wipe your game library card by mistake
+- **Requires typing `ERASE-INTERNAL`** before touching the internal NVMe drive
+- **Supports offline installation** directly from the ISO's staged package cache
+- **Built-in recovery:** boot the USB stick and run `nord-recovery` ([docs/recovery-guide.md](docs/recovery-guide.md)) — and Valve's official SteamOS recovery image always remains an escape hatch
 
-- hard-blocks microSD targets,
-- requires typing `ERASE-INTERNAL` before touching the internal NVMe,
-- supports offline installation from the ISO's package cache,
-- keeps SteamOS recoverable via Valve's recovery image.
+---
 
-Recovery tooling is built in: boot the USB stick, run `nord-recovery`
-([docs/recovery-guide.md](docs/recovery-guide.md)).
+## 🗺️ Roadmap
 
-## Roadmap
+| Phase | Milestone | Status |
+| :---: | :--- | :---: |
+| **1** | Bootable UEFI ISO (`archiso`, reproducible build, QEMU validation) | 🔄 |
+| **2** | Steam Deck LCD hardware layer (EC, fan, DSP audio, gyro, power button) | 🔄 |
+| **3** | Gaming Mode integration (`greetd` → `gamescope` → Steam GamepadUI) | 🔄 |
+| **4** | Omarchy desktop integration (Hyprland, UWSM, `squeekboard`, branding) | 🔄 |
+| **5** | Decky Loader & plugin suite verification | 📋 |
+| **6** | Guided installer, offline cache & `nord-recovery` | 🔄 |
+| **7** | Performance, frame pacing, TDP curves & zram tuning | 📋 |
+| **8** | Steam Deck OLED (Galileo) support + HDR | 📋 |
+| **9** | Signed package repo & `v1.0.0` public release ISO | 📋 |
 
-Phase 1 (bootable ISO) → Phase 2 (Deck LCD hardware) → Phase 3 (Gaming
-Mode) → Phase 4 (desktop) → Phase 5 (Decky) → Phase 6 (install/recovery)
-→ Phase 7 (performance) → Phase 8 (OLED) → Phase 9 (stable release).
-Status per phase: [ROADMAP.md](ROADMAP.md).
+Full task checklist in [ROADMAP.md](ROADMAP.md).
 
-## Project status
+---
 
-| Area | State |
-|---|---|
-| ISO build | ✅ Reproducible; QEMU-validated (2026-12-25/26) |
-| Gaming Mode | ✅ Validated on hardware (Gamescope + GamepadUI, docked TV + LCD) |
-| Desktop Mode | ✅ Validated on hardware (Hyprland, LCD rotation, animated wallpaper) |
-| Session switching | ✅ Both directions (Steam "Switch to Desktop" + launcher) |
-| Deck hardware layer | ✅ EC/fan/battery, touchscreen, gyro, audio, Wi-Fi validated |
-| Decky Loader | 🔄 First-boot install, plugins unaudited on hardware |
-| Installer | ✅ Validated end-to-end on hardware (offline cache, ERASE-INTERNAL guard) |
-| Fortnite / EAC | 🧪 Conditional path documented, awaiting owner approval |
-| Public release | 🔄 Repo public; first Release ISO after OLED/signature work |
+## 🧠 Key Engineering Decisions
 
-## Design decisions (from research, updated 2026-12-26)
+<details>
+<summary><strong>Why these technical choices were made</strong> (updated 2026-12-26)</summary>
 
-- **Kernel: `linux-cachyos-deckify`** (CachyOS Handheld kernel with
-  Valve's handheld patches built in — EC sensors, fan, charge limit,
-  panel handling). Chosen after mainline+DKMS showed nondeterministic
-  boot stalls and SPI spam on real Deck hardware; deckify removed both.
-  An EAC-signed variant (`linux-cachyos-eac`) is supported as an
-  optional second boot entry for Fortnite (see the preflight report).
-- **Audio: `steamdeck-dsp`.** Required for functional speakers/mic.
-- **No HHD.** Deck controls are native via `hid-steam` + Steam Input.
-- **steamos-manager** isn't packaged for Arch, so the QAM lacks Valve's
-  TDP/framerate widgets — mitigated by Gamescope's limiter, ryzenadj and
-  Decky PowerTools.
+- **Kernel (`linux-cachyos-deckify`):** Chosen after mainline + `steamdeck-dkms` showed nondeterministic boot stalls and SPI0 log spam on real Deck LCD hardware. `deckify` ships Valve's handheld patches (EC sensors, fan, panel handling) directly in-tree and eliminated both issues. An optional `linux-cachyos-eac` second boot entry is supported for EAC Linux v2 testing.
+- **Audio (`steamdeck-dsp`):** Required for working internal speakers and microphone via Valve's UCM/DSP pipeline.
+- **No HHD (Handheld Daemon):** Deck controls are natively handled by `hid-steam` + Steam Input; HHD targets non-Valve handhelds.
+- **No `steamos-manager` (yet):** Not packaged for Arch, so Valve's QAM TDP/framerate sliders aren't present — cleanly mitigated by Gamescope's frame limiter, `ryzenadj`, and Decky PowerTools.
 
-## Contributing
+</details>
 
-Issues and PRs welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) first.
-Hardware validation reports are the most valuable contribution right now.
-Security issues: [SECURITY.md](SECURITY.md).
+---
 
-## Acknowledgments
+## 🤝 Contributing & Acknowledgments
 
-Built on the shoulders of [Arch Linux](https://archlinux.org),
-[Omarchy](https://omarchy.org), [Hyprland](https://hypr.land),
-[Valve's Gamescope and Steam](https://github.com/ValveSoftware),
-[SteamDeckHomebrew](https://github.com/SteamDeckHomebrew), and the
-handheld-Linux community (Bazzite, CachyOS Handheld, ChimeraOS).
-Full attribution and licenses: [docs/upstream-dependencies.md](docs/upstream-dependencies.md).
-NØRD DECK OS is an independent project and is **not affiliated with or
-endorsed by Valve or Omarchy**.
+Issues, PRs, and **real hardware validation reports** are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities via [SECURITY.md](SECURITY.md).
 
-## License
+Built on the shoulders of [Arch Linux](https://archlinux.org), [Omarchy](https://omarchy.org), [Hyprland](https://hypr.land), [CachyOS](https://cachyos.org), [Valve's Gamescope & Steam](https://github.com/ValveSoftware), [SteamDeckHomebrew](https://github.com/SteamDeckHomebrew), and the handheld-Linux community (Bazzite, ChimeraOS). Full attribution and licenses live in [docs/upstream-dependencies.md](docs/upstream-dependencies.md).
 
-[GPL-3.0](LICENSE) for the build system, scripts and configuration.
-Branding assets in `assets/branding/` are original works of the project;
-upstream components keep their own licenses.
+> NØRD DECK OS is an independent open-source project and is **not affiliated with or endorsed by Valve or Omarchy**.
+
+## 📄 License
+
+[GPL-3.0](LICENSE) for the build system, scripts, and configuration. Branding assets in `assets/branding/` are original works of the project; upstream components retain their respective licenses.
+
+<br />
+
+<div align="center">
+  <img src="assets/branding/wordmark-horizontal.svg" alt="NØRD DECK OS" width="260" />
+</div>

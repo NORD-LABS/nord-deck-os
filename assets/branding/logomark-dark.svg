@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 128" width="160" height="128" role="img" aria-label="NORD DECK OS logomark, dark variant for light surfaces">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" role="img" aria-label="NORD DECK OS logomark, dark variant">
   <title>NØRD DECK OS logomark (dark)</title>
-  <rect x="8" y="22" width="144" height="84" rx="20" fill="none" stroke="#0A1628" stroke-width="7"/>
-  <circle cx="80" cy="64" r="25" fill="none" stroke="#0A1628" stroke-width="7"/>
-  <line x1="60" y1="84" x2="100" y2="44" stroke="#2E7CFF" stroke-width="7" stroke-linecap="round"/>
-  <circle cx="27" cy="64" r="5" fill="#2E7CFF"/>
-  <circle cx="133" cy="64" r="5" fill="#2E7CFF"/>
+  <g>
+    <path d="M 105.62 32.46 A 54 54 0 0 0 32.46 105.62 L 49.24 88.84 A 32 32 0 0 1 88.84 49.24 Z" fill="#0A1628"/>
+    <path d="M 54.38 127.54 A 54 54 0 0 0 127.54 54.38 L 110.76 71.16 A 32 32 0 0 1 71.16 110.76 Z" fill="#0A1628"/>
+    <path d="M 121.98 26.00 L 146.02 26.00 L 38.02 134.00 L 13.98 134.00 Z" fill="#2E7CFF"/>
+  </g>
 </svg>
