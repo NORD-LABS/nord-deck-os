@@ -72,7 +72,28 @@ Vérification `nord-eac-verify-signatures` (installé dans `/usr/local/bin/` + `
     - Partition ESP signée (`-part2`) : `276ec480505cb7cea37ec098057973db4c98047dbb2fce16d1c34a39960028ef` — **MATCH EXACT** ✅
     - Partition ISO (`-part1`) : `269efbea225902e4ea850c8fd9deb8a1d768ba71f8ee9283c80c6a999c4d3b4a` — **MATCH EXACT** ✅
 
-## 6. Restant avant tout enrôlement Secure Boot
+## 6. Test physique de la clé USB de secours & récupération hors-ligne (2026-12-26, Secure Boot OFF)
 
-1. Test physique de démarrage de la clé USB sur le Steam Deck (Secure Boot OFF) + test du déchiffrement hors-ligne de `sbctl-keys.tar.age` depuis le live (sans toucher aux variables UEFI).
-2. **STOP** jusqu'à ton GO explicite pour l'enrôlement des clés (`sudo sbctl enroll-keys --microsoft --custom`).
+Test exécuté sur le Steam Deck LCD via `efibootmgr --bootnext 0001` (one-shot temporaire vers `KingstonDataTraveler 3.0`, série `E0D55EA574BB1711293B0E2D`, sans aucun `sbctl reset` ni modification UEFI) :
+
+- **Démarrage UEFI physique de la clé USB :** `BootCurrent: 0001`, `KERNEL=7.3.9-1-cachyos-deckify`, `ROOT_FS=overlay airootfs` (`archisosearchuuid=2026-12-26-14-32-27-00`) — **PASS** ✅
+- **Outils hors-ligne embarqués sur l'ESP (`-part2`, monté en lecture seule) :**
+  - `sbctl.zst` décompressé → `sbctl 0.18` fonctionnel ✅
+  - `age.zst` décompressé → `age 1.4.0` fonctionnel ✅
+- **Déchiffrement AEAD en RAM uniquement (`/tmp/rescue-verify-*`, supprimé immédiatement après test) :**
+  - `age -d` de `sbctl-keys.tar.age` → `RESTORED_FILES_IN_RAM_OK=yes`, `RESTORED_GUID=b267072c-a5ed-42ac-9f8a-cbfbb58e46b3` (PK/KEK/db + `cachyos-eac-ca.der` tous intacts) ✅
+- **Correspondance des clés restaurées en RAM avec les signatures existantes (`sbverify`) :**
+  - USB `/EFI/BOOT/BOOTx64.EFI` vs `db.pem` restauré : **`Signature verification OK`** ✅
+  - USB `/arch/boot/x86_64/vmlinuz-linux-cachyos-deckify` vs `db.pem` restauré : **`Signature verification OK`** ✅
+  - NVMe `/vmlinuz-linux-cachyos-deckify` vs `db.pem` restauré : **`Signature verification OK`** ✅
+  - NVMe `/EFI/systemd/systemd-bootx64.efi` vs `cachyos-eac-ca.der` restauré : **`Signature verification OK`** ✅
+  - NVMe `/vmlinuz-linux-cachyos-eac` vs `cachyos-eac-ca.der` restauré : **`Signature verification OK`** ✅
+- **Retour normal sur `nord-deck.conf` (`7.3.9-1-cachyos-deckify`) après reboot :**
+  - `Current Entry: nord-deck.conf`, `Setup Mode: Enabled`, `Secure Boot: Disabled`, `Vendor Keys: none` ✅
+  - Gaming Mode (`greetd`, `gamescope-wl`, `steam`, `steamwebhelper`, `steam-powerbuttond`), Decky Loader (`plugin_loader.service` `v4.0.0`), PipeWire, Wi-Fi, Bluetooth : **tous `active`** ✅
+
+## 7. État final — STOP avant enrôlement Secure Boot
+
+Toute la chaîne logicielle, la double entrée de démarrage, les 4 copies AEAD `age`, le garde-fou post-upgrade et la clé USB de secours signée sont **100 % préparés et validés physiquement sous Secure Boot OFF**.
+
+En attente de ton GO explicite si/quand tu décides de passer à l'enrôlement des clés (`sudo sbctl enroll-keys --microsoft --custom`).
