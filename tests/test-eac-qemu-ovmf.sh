@@ -85,27 +85,12 @@ else
   NEG_TIMEOUT=25
 fi
 
-TPM_ARGS=()
-TPM_ACTIVE=0
+TPM_AVAILABLE=0
 if command -v swtpm >/dev/null 2>&1; then
   mkdir -p "${TMPDIR}/tpmstate"
-  swtpm socket --tpmstate dir="${TMPDIR}/tpmstate" \
-    --ctrl type=unixio,path="${TMPDIR}/swtpm.sock" \
-    --tpm2 --log level=0 &
-  SWTPM_PID=$!
-  for _ in $(seq 1 20); do
-    [[ -S "${TMPDIR}/swtpm.sock" ]] && break
-    sleep 0.2
-  done
-  if [[ -S "${TMPDIR}/swtpm.sock" ]]; then
-    TPM_ARGS=(
-      -chardev "socket,id=chrtpm,path=${TMPDIR}/swtpm.sock"
-      -tpmdev "emulator,id=tpm0,chardev=chrtpm"
-      -device "tpm-crb,tpmdev=tpm0"
-    )
-    TPM_ACTIVE=1
-  fi
+  TPM_AVAILABLE=1
 fi
+TPM_ACTIVE="${TPM_AVAILABLE}"
 
 log "Environment: OVMF=${OVMF_CODE}, Kernel=${KERNEL_SRC}, KVM=${#QEMU_ACCEL[@]}, swtpm=${TPM_ACTIVE}"
 
@@ -465,7 +450,24 @@ cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
 
 run_qemu_boot() {
   local disk="$1" outlog="$2" timeout_s="${3:-25}"
-  rm -f "${outlog}"
+  local tpm_args=()
+  rm -f "${outlog}" "${TMPDIR}/swtpm.sock"
+  if [[ "${TPM_AVAILABLE}" -eq 1 ]]; then
+    swtpm socket --tpmstate dir="${TMPDIR}/tpmstate" \
+      --ctrl type=unixio,path="${TMPDIR}/swtpm.sock" \
+      --tpm2 --log level=0 &
+    SWTPM_PID=$!
+    for _ in $(seq 1 25); do
+      [[ -S "${TMPDIR}/swtpm.sock" ]] && break
+      sleep 0.1
+    done
+    [[ -S "${TMPDIR}/swtpm.sock" ]] || fail "swtpm failed to start for QEMU boot"
+    tpm_args=(
+      -chardev "socket,id=chrtpm,path=${TMPDIR}/swtpm.sock"
+      -tpmdev "emulator,id=tpm0,chardev=chrtpm"
+      -device "tpm-crb,tpmdev=tpm0"
+    )
+  fi
   timeout "${timeout_s}" qemu-system-x86_64 \
     -machine q35,smm=on \
     "${QEMU_ACCEL[@]}" \
@@ -475,9 +477,14 @@ run_qemu_boot() {
     -drive if=pflash,format=raw,unit=0,readonly=on,file="${OVMF_CODE}" \
     -drive if=pflash,format=raw,unit=1,file="${OVMF_VARS}" \
     -drive if=virtio,format=raw,file="${disk}" \
-    "${TPM_ARGS[@]}" \
+    "${tpm_args[@]}" \
     -display none -no-reboot -serial "file:${outlog}" -monitor none \
     >/dev/null 2>&1 || true
+  if [[ -n "${SWTPM_PID}" ]]; then
+    kill "${SWTPM_PID}" 2>/dev/null || true
+    wait "${SWTPM_PID}" 2>/dev/null || true
+    SWTPM_PID=""
+  fi
   if [[ -f "${outlog}" ]]; then
     tr -d '\r' < "${outlog}" > "${outlog}.clean" && mv "${outlog}.clean" "${outlog}"
   fi
