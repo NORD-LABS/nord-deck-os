@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""NØRD DECK OS — nord-update CLI (thin IPC client to nord-updated daemon).
-
-Always routes through nord-updated via /run/nord-update/nord-updated.sock
-so locking, Polkit authorization, transactional journaling, and state consistency
-are strictly enforced in a single place.
-"""
+"""NØRD DECK OS — nord-update 2.0 CLI (pure IPC client to nord-updated)."""
 import argparse
 import json
 import os
@@ -70,6 +65,10 @@ def main():
         sp = sub.add_parser(name)
         sp.add_argument("--json", action="store_true")
 
+    sp_hc = sub.add_parser("health-check")
+    sp_hc.add_argument("--boot", action="store_true")
+    sp_hc.add_argument("--json", action="store_true")
+
     sp_ap = sub.add_parser("apply")
     sp_ap.add_argument("--force-battery", action="store_true")
     sp_ap.add_argument("--allow-downgrade", action="store_true")
@@ -91,6 +90,8 @@ def main():
         params = {"snapshot_id": args.snapshot_id}
     elif args.cmd == "channel":
         params = {"name": args.name}
+    elif args.cmd == "health-check":
+        params = {"boot": args.boot}
 
     res = rpc_call(args.cmd, params)
     render(res, args.json)

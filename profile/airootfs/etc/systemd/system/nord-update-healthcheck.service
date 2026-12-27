@@ -1,0 +1,12 @@
+[Unit]
+Description=NØRD DECK OS Post-Boot Update Health Check
+After=multi-user.target nord-updated.service NetworkManager.service
+Wants=nord-updated.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nord-update health-check --boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
