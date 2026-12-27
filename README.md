@@ -35,7 +35,7 @@
 ---
 
 > [!WARNING]
-> **Development status: Alpha (hardware-validated).** Installed and running on a real **Steam Deck LCD (Aerith)** since `2026-12-26`: Gaming Mode (Gamescope + Steam GamepadUI), Desktop Mode (Hyprland), bidirectional session switching, EC/fan control, touchscreen, gyro, internal DSP audio, and Wi-Fi are all validated on physical hardware. This is an active, young project — review [Known Issues](docs/known-issues.md) before installing.
+> **Development status: `v0.3.0-alpha.1` (Alpha · Hardware-Validated on Steam Deck LCD; OLED untested).** Installed and running on a real **Steam Deck LCD (Aerith)** since `2026-12-26`: Gaming Mode (Gamescope + Steam GamepadUI), Desktop Mode (Aurora 2.0 Pistachio / Hyprland + 7 native Qt 6/QML NØRD apps), NØRD Update 2.0 (signed Manifest V2 + Btrfs/ESP transactional rollback), bidirectional session switching, EC/fan control, touchscreen, gyro, internal DSP audio, Secure Boot, and Wi-Fi are validated on physical hardware. Review [Known Issues](docs/known-issues.md) and [Trust Architecture](docs/trust-architecture.md) before installing.
 
 ---
 
