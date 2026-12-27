@@ -18,6 +18,7 @@ DAEMON="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-updated"
 [[ $EUID -eq 0 ]] || { echo "Run as root (Arch CI container)." >&2; exit 1; }
 
 TMP="$(mktemp -d /tmp/nord-crucible.XXXXXX)"
+chmod 755 "${TMP}"
 LOOP_BTRFS=""
 LOOP_ESP=""
 DAEMON_PID=""
