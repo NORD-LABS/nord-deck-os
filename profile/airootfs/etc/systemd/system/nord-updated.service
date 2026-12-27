@@ -1,0 +1,17 @@
+[Unit]
+Description=NØRD DECK OS Native Update Service (nord-updated)
+After=network-online.target dbus.service
+Wants=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nord-updated
+Restart=on-failure
+RestartSec=5
+StateDirectory=nord-update
+RuntimeDirectory=nord-update
+NoNewPrivileges=false
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

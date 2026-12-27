@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — Project Velocity performance, power, zram & shader manager.
+
+Commands:
+  nord-velocity benchmark [--json]
+  nord-velocity shader-cache status|clean
+  nord-velocity game-profile list|set <appid> <tdp_w> <power_profile> <fps_cap>|apply <appid>
+  nord-velocity wallpaper-guard [--once]
+"""
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+
+
+def cmd_out(args):
+    try:
+        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:
+        return ""
+
+
+def read_text(path):
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def collect_benchmark():
+    meminfo = {}
+    for line in read_text("/proc/meminfo").splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            parts = v.strip().split()
+            if parts and parts[0].isdigit():
+                meminfo[k] = int(parts[0])  # KiB
+
+    total_mib = round(meminfo.get("MemTotal", 0) / 1024, 1)
+    avail_mib = round(meminfo.get("MemAvailable", 0) / 1024, 1)
+    used_mib = round(total_mib - avail_mib, 1)
+    swap_total_mib = round(meminfo.get("SwapTotal", 0) / 1024, 1)
+    swap_used_mib = round((meminfo.get("SwapTotal", 0) - meminfo.get("SwapFree", 0)) / 1024, 1)
+
+    load1, load5, load15 = os.getloadavg()
+    boot_line = cmd_out(["systemd-analyze"])
+    zram_raw = cmd_out(["zramctl", "--output-all", "--noheadings"])
+    bat_cap = read_text("/sys/class/power_supply/BAT1/capacity")
+    bat_status = read_text("/sys/class/power_supply/BAT1/status")
+    bat_power = read_text("/sys/class/power_supply/BAT1/power_now")
+    gpu_busy = read_text("/sys/class/drm/card0/device/gpu_busy_percent") or read_text(
+        "/sys/class/drm/card1/device/gpu_busy_percent"
+    )
+
+    return {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "kernel": cmd_out(["uname", "-r"]),
+        "memory": {
+            "total_mib": total_mib,
+            "used_mib": used_mib,
+            "available_mib": avail_mib,
+            "swap_total_mib": swap_total_mib,
+            "swap_used_mib": swap_used_mib,
+        },
+        "zram_active": bool(zram_raw),
+        "load_avg": [round(load1, 2), round(load5, 2), round(load15, 2)],
+        "boot_summary": boot_line.splitlines()[0] if boot_line else "unavailable",
+        "power_profile": cmd_out(["powerprofilesctl", "get"]) or "unknown",
+        "battery_pct": int(bat_cap) if bat_cap.isdigit() else None,
+        "battery_status": bat_status or "Unknown",
+        "power_watts": round(int(bat_power) / 1_000_000, 2) if bat_power.isdigit() else None,
+        "gpu_busy_pct": int(gpu_busy) if gpu_busy.isdigit() else None,
+    }
+
+
+def dir_size_bytes(path):
+    total = 0
+    p = pathlib.Path(path)
+    if not p.exists():
+        return 0
+    for root, _, files in os.walk(p):
+        for fn in files:
+            try:
+                total += (pathlib.Path(root) / fn).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def shader_cache_paths():
+    home = pathlib.Path.home()
+    return {
+        "mesa": home / ".cache" / "mesa_shader_cache",
+        "mesa_db": home / ".cache" / "mesa_shader_cache_db",
+        "radv": home / ".cache" / "radv_builtin_shaders",
+        "steam_shadercache": home / ".local" / "share" / "Steam" / "steamapps" / "shadercache",
+    }
+
+
+def cmd_shader_cache(action):
+    paths = shader_cache_paths()
+    report = {}
+    for name, p in paths.items():
+        sz = dir_size_bytes(p)
+        report[name] = {"path": str(p), "exists": p.exists(), "size_mib": round(sz / (1024 * 1024), 1)}
+    if action == "clean":
+        # Clean only recreatable Mesa/RADV shader caches (never touch Steam saves/compatdata)
+        for name in ("mesa", "mesa_db", "radv"):
+            p = paths[name]
+            if p.exists():
+                shutil.rmtree(p, ignore_errors=True)
+                report[name]["cleaned"] = True
+    print(json.dumps(report, indent=2))
+
+
+def profiles_file():
+    p = pathlib.Path.home() / ".config" / "nord" / "game-profiles.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def load_profiles():
+    p = profiles_file()
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def cmd_game_profile(args):
+    data = load_profiles()
+    if args.gp_action == "list":
+        print(json.dumps(data, indent=2))
+        return
+    if args.gp_action == "set":
+        tdp = max(3, min(15, int(args.tdp)))
+        fps = max(0, min(90, int(args.fps)))
+        if args.power_profile not in ("power-saver", "balanced", "performance"):
+            sys.exit("Invalid power profile (use power-saver|balanced|performance)")
+        data[args.appid] = {"tdp_w": tdp, "power_profile": args.power_profile, "fps_cap": fps}
+        profiles_file().write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(json.dumps({"saved": args.appid, "profile": data[args.appid]}, indent=2))
+        return
+    if args.gp_action == "apply":
+        prof = data.get(args.appid)
+        if not prof:
+            sys.exit(f"No profile found for appid {args.appid}")
+        subprocess.run(["powerprofilesctl", "set", prof["power_profile"]], check=False)
+        if shutil.which("ryzenadj") and os.geteuid() == 0:
+            mw = int(prof["tdp_w"]) * 1000
+            subprocess.run(
+                ["ryzenadj", f"--stapm-limit={mw}", f"--fast-limit={mw}", f"--slow-limit={mw}"],
+                check=False,
+            )
+        print(json.dumps({"applied": args.appid, "profile": prof}, indent=2))
+
+
+def wallpaper_guard_tick():
+    status = read_text("/sys/class/power_supply/BAT1/status")
+    cap_raw = read_text("/sys/class/power_supply/BAT1/capacity")
+    cap = int(cap_raw) if cap_raw.isdigit() else 100
+    on_battery = status == "Discharging"
+    should_pause = on_battery and cap <= 80
+    # Control owe (Omarchy Wallpaper Engine) cleanly if running
+    owe_pids = cmd_out(["pgrep", "-x", "owe"]).splitlines()
+    if owe_pids:
+        sig = "-STOP" if should_pause else "-CONT"
+        for pid in owe_pids:
+            subprocess.run(["kill", sig, pid], check=False)
+    return {"battery_status": status or "Unknown", "battery_pct": cap, "owe_paused": should_pause}
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="nord-velocity")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_bench = sub.add_parser("benchmark")
+    p_bench.add_argument("--json", action="store_true")
+
+    p_sc = sub.add_parser("shader-cache")
+    p_sc.add_argument("action", choices=["status", "clean"])
+
+    p_gp = sub.add_parser("game-profile")
+    gp_sub = p_gp.add_subparsers(dest="gp_action", required=True)
+    gp_sub.add_parser("list")
+    gp_set = gp_sub.add_parser("set")
+    gp_set.add_argument("appid")
+    gp_set.add_argument("tdp", type=int)
+    gp_set.add_argument("power_profile")
+    gp_set.add_argument("fps", type=int)
+    gp_app = gp_sub.add_parser("apply")
+    gp_app.add_argument("appid")
+
+    p_wg = sub.add_parser("wallpaper-guard")
+    p_wg.add_argument("--once", action="store_true")
+
+    args = parser.parse_args()
+    if args.cmd == "benchmark":
+        res = collect_benchmark()
+        print(json.dumps(res, indent=2))
+    elif args.cmd == "shader-cache":
+        cmd_shader_cache(args.action)
+    elif args.cmd == "game-profile":
+        cmd_game_profile(args)
+    elif args.cmd == "wallpaper-guard":
+        if args.once:
+            print(json.dumps(wallpaper_guard_tick()))
+        else:
+            while True:
+                wallpaper_guard_tick()
+                time.sleep(15)
+
+
+if __name__ == "__main__":
+    main()

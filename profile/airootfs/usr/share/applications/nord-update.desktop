@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Update
+Comment=Native NØRD DECK OS system updates, snapshots, and rollback
+Exec=/usr/local/bin/nord-update-gui
+Icon=nord-control-center
+Categories=System;Settings;
+Terminal=false

@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — nord-updated system update daemon & transaction engine.
+
+Provides:
+- Persistent transaction state (/var/lib/nord-update/state.json) & history (/var/lib/nord-update/history.json)
+- Atomic pre-update Btrfs root snapshot + explicit /boot ESP backup (.tar.zst + .sha256)
+- Full Arch/Omarchy/CachyOS/NØRD synchronized upgrade (never partial upgrades)
+- Cryptographic signature & manifest verification (never claims verified without valid GPG)
+- Secure Boot post-update verification (preserves existing trust chain)
+- Atomic rollback restoring both Btrfs @ and matching ESP backup while preserving /home
+- D-Bus org.nordlabs.Update1 service when running as daemon
+"""
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+STATE_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_STATE_DIR", "/var/lib/nord-update"))
+CONF_PATH = pathlib.Path(os.environ.get("NORD_UPDATE_CONF", "/etc/nord/update.conf"))
+OS_RELEASE_JSON = pathlib.Path(os.environ.get("NORD_OS_RELEASE", "/etc/nord/os-release.json"))
+STATE_FILE = STATE_DIR / "state.json"
+HISTORY_FILE = STATE_DIR / "history.json"
+ESP_BACKUP_DIR = STATE_DIR / "esp-backups"
+KEYRING_GPG = pathlib.Path("/usr/share/pacman/keyrings/nord.gpg")
+
+VALID_CHANNELS = ("stable", "beta", "nightly")
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_conf():
+    cfg = {
+        "channel": "stable",
+        "manifest_base_url": "https://raw.githubusercontent.com/NORD-LABS/nord-deck-os/main/updates",
+        "min_root_free_mib": "4096",
+        "min_boot_free_mib": "64",
+        "min_battery_pct": "25",
+        "auto_check": "true",
+    }
+    if CONF_PATH.is_file():
+        for line in CONF_PATH.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            cfg[k.strip()] = v.strip()
+    return cfg
+
+
+def write_conf(cfg):
+    CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# NØRD Update configuration"]
+    for k, v in cfg.items():
+        lines.append(f"{k}={v}")
+    CONF_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def read_os_meta():
+    meta = {"version": "0.2.0", "codename": "Aurora", "channel": "stable"}
+    if OS_RELEASE_JSON.is_file():
+        try:
+            meta.update(json.loads(OS_RELEASE_JSON.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return meta
+
+
+def load_state():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    default = {
+        "status": "idle",
+        "progress_pct": 0,
+        "download_speed_kbps": 0,
+        "download_size_mib": 0.0,
+        "current_version": read_os_meta().get("version", "0.2.0"),
+        "available_version": None,
+        "pending_packages": 0,
+        "package_list": [],
+        "changelog": [],
+        "channel": read_conf().get("channel", "stable"),
+        "signature_status": "unchecked",
+        "reboot_required": False,
+        "last_check_utc": None,
+        "last_error": None,
+        "secure_boot_status": "unchecked",
+    }
+    if STATE_FILE.is_file():
+        try:
+            default.update(json.loads(STATE_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    default["channel"] = read_conf().get("channel", "stable")
+    return default
+
+
+def save_state(state):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp.replace(STATE_FILE)
+
+
+def append_history(entry):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    hist = []
+    if HISTORY_FILE.is_file():
+        try:
+            hist = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            hist = []
+    hist.insert(0, entry)
+    hist = hist[:50]
+    tmp = HISTORY_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(hist, indent=2), encoding="utf-8")
+    tmp.replace(HISTORY_FILE)
+
+
+def get_history():
+    if HISTORY_FILE.is_file():
+        try:
+            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    return []
+
+
+def run_cmd(args, check=False):
+    return subprocess.run(args, capture_output=True, text=True, check=check)
+
+
+def check_preflight(force_battery=False):
+    cfg = read_conf()
+    issues = []
+
+    st_root = os.statvfs("/")
+    root_free_mib = int((st_root.f_bavail * st_root.f_frsize) / (1024 * 1024))
+    if root_free_mib < int(cfg.get("min_root_free_mib", "4096")):
+        issues.append(f"Insufficient root space: {root_free_mib} MiB free")
+
+    boot_free_mib = None
+    if os.path.exists("/boot"):
+        st_boot = os.statvfs("/boot")
+        boot_free_mib = int((st_boot.f_bavail * st_boot.f_frsize) / (1024 * 1024))
+        if boot_free_mib < int(cfg.get("min_boot_free_mib", "64")):
+            issues.append(f"Insufficient /boot ESP space: {boot_free_mib} MiB free")
+
+    bat_pct = None
+    bat_status = "Unknown"
+    bat_cap_p = pathlib.Path("/sys/class/power_supply/BAT1/capacity")
+    bat_st_p = pathlib.Path("/sys/class/power_supply/BAT1/status")
+    if bat_cap_p.is_file():
+        raw = bat_cap_p.read_text(encoding="utf-8").strip()
+        if raw.isdigit():
+            bat_pct = int(raw)
+    if bat_st_p.is_file():
+        bat_status = bat_st_p.read_text(encoding="utf-8").strip()
+
+    min_bat = int(cfg.get("min_battery_pct", "25"))
+    if not force_battery and bat_pct is not None and bat_status == "Discharging" and bat_pct < min_bat:
+        issues.append(f"Battery too low ({bat_pct}% discharging; require >= {min_bat}% or AC power)")
+
+    return {
+        "ok": len(issues) == 0,
+        "issues": issues,
+        "root_free_mib": root_free_mib,
+        "boot_free_mib": boot_free_mib,
+        "battery_pct": bat_pct,
+        "battery_status": bat_status,
+    }
+
+
+def fetch_manifest(channel):
+    cfg = read_conf()
+    base = cfg.get("manifest_base_url", "").rstrip("/")
+    url = f"{base}/{channel}/manifest.json"
+    sig_url = f"{url}.asc"
+    manifest = None
+    sig_status = "unverified_unsigned"
+
+    try:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            raw = resp.read()
+            manifest = json.loads(raw.decode("utf-8"))
+        # Attempt GPG signature verification if .asc and keyring exist
+        if KEYRING_GPG.is_file():
+            try:
+                with urllib.request.urlopen(sig_url, timeout=5) as sresp:
+                    sig_raw = sresp.read()
+                with tempfile.TemporaryDirectory() as td:
+                    m_p = pathlib.Path(td) / "manifest.json"
+                    s_p = pathlib.Path(td) / "manifest.json.asc"
+                    m_p.write_bytes(raw)
+                    s_p.write_bytes(sig_raw)
+                    res = run_cmd([
+                        "gpg", "--no-default-keyring", "--keyring", str(KEYRING_GPG),
+                        "--verify", str(s_p), str(m_p),
+                    ])
+                    sig_status = "verified" if res.returncode == 0 else "invalid"
+            except Exception:
+                sig_status = "unsigned_no_asc"
+    except Exception:
+        sig_status = "offline_or_unreachable"
+
+    return manifest, sig_status
+
+
+def check_updates():
+    state = load_state()
+    state["status"] = "checking"
+    state["last_error"] = None
+    save_state(state)
+
+    channel = read_conf().get("channel", "stable")
+    manifest, sig_status = fetch_manifest(channel)
+
+    # Check real Arch/Omarchy/CachyOS/NØRD package updates via checkupdates or pacman -Qu
+    pkgs = []
+    if shutil.which("checkupdates"):
+        res = run_cmd(["checkupdates"])
+        if res.returncode == 0:
+            pkgs = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    elif shutil.which("pacman"):
+        res = run_cmd(["pacman", "-Qu"])
+        if res.returncode == 0:
+            pkgs = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+    state["status"] = "idle"
+    state["channel"] = channel
+    state["last_check_utc"] = now_utc()
+    state["pending_packages"] = len(pkgs)
+    state["package_list"] = pkgs[:100]
+    state["signature_status"] = sig_status
+    if manifest:
+        state["available_version"] = manifest.get("version")
+        state["changelog"] = manifest.get("changelog", [])
+    else:
+        state["available_version"] = state["current_version"]
+    save_state(state)
+    return state
+
+
+def list_snapshots():
+    snaps = []
+    snap_dir = pathlib.Path("/.snapshots")
+    if snap_dir.is_dir():
+        for p in sorted(snap_dir.glob("nord-pre-update-*"), reverse=True):
+            esp_file = ESP_BACKUP_DIR / f"esp-{p.name.replace('nord-', '')}.tar.zst"
+            snaps.append({
+                "id": p.name,
+                "path": str(p),
+                "has_esp_backup": esp_file.is_file(),
+                "esp_backup": str(esp_file) if esp_file.is_file() else None,
+            })
+    return snaps
+
+
+def create_pre_update_snapshot_and_esp_backup(tag, dry_run=False):
+    snap_path = pathlib.Path("/.snapshots") / f"nord-pre-update-{tag}"
+    esp_archive = ESP_BACKUP_DIR / f"esp-pre-update-{tag}.tar.zst"
+    esp_sha = ESP_BACKUP_DIR / f"esp-pre-update-{tag}.tar.zst.sha256"
+
+    if dry_run:
+        return {"snapshot": str(snap_path), "esp_backup": str(esp_archive), "dry_run": True}
+
+    snap_path.parent.mkdir(parents=True, exist_ok=True)
+    ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Read-only Btrfs snapshot of active root (/)
+    res = run_cmd(["btrfs", "subvolume", "snapshot", "-r", "/", str(snap_path)])
+    if res.returncode != 0:
+        raise RuntimeError(f"Btrfs snapshot failed: {res.stderr.strip()}")
+
+    # 2. Explicit ESP (/boot) backup outside Btrfs + SHA-256 checksum
+    res_tar = run_cmd(["tar", "--zstd", "-cf", str(esp_archive), "-C", "/boot", "."])
+    if res_tar.returncode != 0:
+        raise RuntimeError(f"ESP backup failed: {res_tar.stderr.strip()}")
+
+    digest = hashlib.sha256(esp_archive.read_bytes()).hexdigest()
+    esp_sha.write_text(f"{digest}  {esp_archive.name}\n", encoding="utf-8")
+    return {"snapshot": str(snap_path), "esp_backup": str(esp_archive), "esp_sha256": digest}
+
+
+def verify_secure_boot():
+    if pathlib.Path("/usr/local/bin/nord-eac-verify-signatures").is_file():
+        res = run_cmd(["/usr/local/bin/nord-eac-verify-signatures"])
+        return "verified" if res.returncode == 0 else "warning_unsigned_efi"
+    if shutil.which("sbctl"):
+        res = run_cmd(["sbctl", "verify"])
+        return "verified" if res.returncode == 0 else "warning_unsigned_efi"
+    return "not_installed"
+
+
+def download_updates(dry_run=False):
+    state = load_state()
+    state["status"] = "downloading"
+    state["progress_pct"] = 10
+    state["last_error"] = None
+    save_state(state)
+
+    if dry_run:
+        state["status"] = "idle"
+        state["progress_pct"] = 100
+        save_state(state)
+        return state
+
+    if os.geteuid() != 0:
+        raise PermissionError("Root privileges required to download system packages")
+
+    t0 = time.monotonic()
+    res = run_cmd(["pacman", "-Syuw", "--noconfirm"])
+    elapsed = max(0.1, time.monotonic() - t0)
+    if res.returncode != 0:
+        state["status"] = "error"
+        state["last_error"] = res.stderr.strip() or res.stdout.strip()
+        save_state(state)
+        raise RuntimeError(state["last_error"])
+
+    state["status"] = "idle"
+    state["progress_pct"] = 100
+    state["download_speed_kbps"] = round(100 / elapsed, 1)
+    save_state(state)
+    return state
+
+
+def apply_updates(dry_run=False, force_battery=False):
+    state = load_state()
+    pre = check_preflight(force_battery=force_battery)
+    if not pre["ok"]:
+        state["status"] = "error"
+        state["last_error"] = "; ".join(pre["issues"])
+        save_state(state)
+        raise RuntimeError(state["last_error"])
+
+    if not dry_run and os.geteuid() != 0:
+        raise PermissionError("Root privileges required to apply system updates")
+
+    tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    state["status"] = "snapshotting"
+    state["progress_pct"] = 20
+    state["last_error"] = None
+    save_state(state)
+
+    snap_info = create_pre_update_snapshot_and_esp_backup(tag, dry_run=dry_run)
+
+    state["status"] = "applying"
+    state["progress_pct"] = 55
+    save_state(state)
+
+    if not dry_run:
+        # Full synchronized upgrade — NEVER partial upgrade
+        res = run_cmd(["pacman", "-Syu", "--noconfirm"])
+        if res.returncode != 0:
+            state["status"] = "error"
+            state["last_error"] = res.stderr.strip() or res.stdout.strip()
+            save_state(state)
+            append_history({
+                "timestamp_utc": now_utc(),
+                "action": "apply",
+                "status": "failed",
+                "snapshot": snap_info["snapshot"],
+                "error": state["last_error"][:400],
+            })
+            raise RuntimeError(state["last_error"])
+
+        state["status"] = "verifying"
+        state["progress_pct"] = 90
+        save_state(state)
+        state["secure_boot_status"] = verify_secure_boot()
+
+    state["status"] = "reboot_required" if not dry_run else "idle"
+    state["progress_pct"] = 100
+    state["reboot_required"] = not dry_run
+    save_state(state)
+
+    append_history({
+        "timestamp_utc": now_utc(),
+        "action": "apply_dry_run" if dry_run else "apply",
+        "status": "success",
+        "channel": state["channel"],
+        "snapshot": snap_info["snapshot"],
+        "esp_backup": snap_info["esp_backup"],
+        "secure_boot": state["secure_boot_status"],
+    })
+    return {"state": state, "snapshot": snap_info, "preflight": pre}
+
+
+def rollback_snapshot(snapshot_id=None, dry_run=False):
+    snaps = list_snapshots()
+    if not snaps and not dry_run:
+        raise RuntimeError("No pre-update Btrfs snapshots found in /.snapshots")
+
+    target = None
+    if snapshot_id:
+        for s in snaps:
+            if s["id"] == snapshot_id:
+                target = s
+                break
+        if not target and not dry_run:
+            raise RuntimeError(f"Snapshot '{snapshot_id}' not found")
+    elif snaps:
+        target = snaps[0]
+
+    plan = {
+        "snapshot_id": target["id"] if target else (snapshot_id or "dry-run-latest"),
+        "has_esp_backup": target["has_esp_backup"] if target else False,
+        "preserves_home": True,
+        "dry_run": dry_run,
+    }
+
+    if dry_run:
+        return plan
+
+    if os.geteuid() != 0:
+        raise PermissionError("Root privileges required for rollback")
+
+    state = load_state()
+    state["status"] = "rolling_back"
+    save_state(state)
+
+    # Verify ESP backup SHA-256 before mutating anything
+    esp_file = pathlib.Path(target["esp_backup"]) if target.get("esp_backup") else None
+    if esp_file and esp_file.is_file():
+        sha_file = esp_file.with_suffix(esp_file.suffix + ".sha256")
+        if sha_file.is_file():
+            expected = sha_file.read_text(encoding="utf-8").split()[0]
+            actual = hashlib.sha256(esp_file.read_bytes()).hexdigest()
+            if expected != actual:
+                raise RuntimeError("ESP backup SHA-256 mismatch — aborting rollback")
+
+    root_dev = run_cmd(["findmnt", "-n", "-o", "SOURCE", "/"]).stdout.strip().split("[")[0]
+    with tempfile.TemporaryDirectory(prefix="nord-rb-") as td:
+        run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
+        try:
+            ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            top = pathlib.Path(td)
+            snap_in_top = top / "@snapshots" / target["id"]
+            if not snap_in_top.is_dir():
+                raise RuntimeError(f"Snapshot missing in top-level @snapshots: {snap_in_top}")
+            broken = top / f"@broken-{ts}"
+            (top / "@").rename(broken)
+            res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
+            if res.returncode != 0:
+                broken.rename(top / "@")
+                raise RuntimeError(f"Rollback snapshot failed: {res.stderr.strip()}")
+        finally:
+            run_cmd(["umount", td])
+
+    if esp_file and esp_file.is_file():
+        run_cmd(["tar", "--zstd", "-xpf", str(esp_file), "-C", "/boot"], check=True)
+
+    sb_status = verify_secure_boot()
+    state["status"] = "reboot_required"
+    state["reboot_required"] = True
+    state["secure_boot_status"] = sb_status
+    save_state(state)
+
+    append_history({
+        "timestamp_utc": now_utc(),
+        "action": "rollback",
+        "status": "success",
+        "snapshot": target["id"],
+        "esp_restored": bool(esp_file and esp_file.is_file()),
+        "secure_boot": sb_status,
+    })
+    return plan
+
+
+def set_channel(channel):
+    if channel not in VALID_CHANNELS:
+        raise ValueError(f"Invalid channel '{channel}'. Expected one of: {', '.join(VALID_CHANNELS)}")
+    cfg = read_conf()
+    cfg["channel"] = channel
+    write_conf(cfg)
+    state = load_state()
+    state["channel"] = channel
+    save_state(state)
+    return state
+
+
+def run_daemon():
+    """Run persistent system daemon exposing org.nordlabs.Update1 over D-Bus."""
+    save_state(load_state())
+    try:
+        import dbus
+        import dbus.mainloop.glib
+        import dbus.service
+        from gi.repository import GLib
+    except ImportError:
+        # Fallback heartbeat loop if python-dbus/gobject not installed yet
+        while True:
+            time.sleep(60)
+        return
+
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    _name = dbus.service.BusName("org.nordlabs.Update1", bus)
+
+    class UpdateService(dbus.service.Object):
+        @dbus.service.method("org.nordlabs.Update1", out_signature="s")
+        def GetStatus(self):
+            return json.dumps(load_state())
+
+        @dbus.service.method("org.nordlabs.Update1", out_signature="s")
+        def CheckUpdates(self):
+            return json.dumps(check_updates())
+
+        @dbus.service.method("org.nordlabs.Update1", out_signature="s")
+        def GetHistory(self):
+            return json.dumps(get_history())
+
+        @dbus.service.method("org.nordlabs.Update1", out_signature="s")
+        def ListSnapshots(self):
+            return json.dumps(list_snapshots())
+
+    UpdateService(bus, "/org/nordlabs/Update1")
+    loop = GLib.MainLoop()
+    loop.run()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1 or sys.argv[1] == "--daemon":
+        run_daemon()
+    else:
+        sys.exit("Use nord-update CLI to interact with nord-updated.")
