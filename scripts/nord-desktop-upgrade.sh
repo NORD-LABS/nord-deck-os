@@ -41,6 +41,8 @@ fi
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/nord/os-release.json" /etc/nord/os-release.json
 [[ -f /etc/nord/update.conf ]] || install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/nord/update.conf" /etc/nord/update.conf
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/dbus-1/system.d/org.nordlabs.Update1.conf" /etc/dbus-1/system.d/org.nordlabs.Update1.conf
+install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/polkit-1/actions/org.nordlabs.update.policy" /usr/share/polkit-1/actions/org.nordlabs.update.policy
+[[ -f /etc/pacman.d/nord-channel.conf ]] || install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/pacman.d/nord-channel.conf" /etc/pacman.d/nord-channel.conf
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/systemd/system/nord-updated.service" /etc/systemd/system/nord-updated.service
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/sysctl.d/85-nord-velocity.conf" /etc/sysctl.d/85-nord-velocity.conf
 install -Dm0644 "${REPO_DIR}/profile/airootfs/etc/systemd/zram-generator.conf" /etc/systemd/zram-generator.conf

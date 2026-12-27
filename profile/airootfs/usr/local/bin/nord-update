@@ -1,66 +1,82 @@
 #!/usr/bin/env python3
-"""NØRD DECK OS — nord-update CLI.
+"""NØRD DECK OS — nord-update CLI (thin IPC client to nord-updated daemon).
 
-Commands:
-  nord-update check [--json]
-  nord-update status [--json]
-  nord-update download [--dry-run] [--json]
-  nord-update apply [--dry-run] [--force-battery] [--json]
-  nord-update history [--json]
-  nord-update rollback [snapshot_id] [--dry-run] [--json]
-  nord-update channel [stable|beta|nightly] [--json]
-  nord-update snapshots [--json]
+Always routes through nord-updated via /run/nord-update/nord-updated.sock
+so locking, Polkit authorization, transactional journaling, and state consistency
+are strictly enforced in a single place.
 """
 import argparse
-import importlib.machinery
-import importlib.util
 import json
+import os
 import pathlib
+import socket
 import sys
 
-DAEMON_PATH = pathlib.Path(__file__).resolve().parent / "nord-updated"
-loader = importlib.machinery.SourceFileLoader("nord_updated", str(DAEMON_PATH))
-spec = importlib.util.spec_from_loader("nord_updated", loader)
-upd = importlib.util.module_from_spec(spec)
-loader.exec_module(upd)
+RUN_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_RUN_DIR", "/run/nord-update"))
+SOCK_PATH = RUN_DIR / "nord-updated.sock"
 
 
-def out(data, as_json):
+def rpc_call(method, params=None):
+    if not SOCK_PATH.exists():
+        sys.exit(
+            f"ERROR: nord-updated daemon socket not found at {SOCK_PATH}.\n"
+            "Start the service with: sudo systemctl start nord-updated.service"
+        )
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(300)
+    try:
+        s.connect(str(SOCK_PATH))
+        payload = json.dumps({"method": method, "params": params or {}}) + "\n"
+        s.sendall(payload.encode("utf-8"))
+        chunks = []
+        while True:
+            data = s.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+        resp = json.loads(b"".join(chunks).decode("utf-8"))
+    finally:
+        s.close()
+
+    if not resp.get("ok"):
+        print(f"ERROR: {resp.get('error', 'unknown daemon error')}", file=sys.stderr)
+        sys.exit(1)
+    return resp.get("result")
+
+
+def render(data, as_json):
     if as_json:
         print(json.dumps(data, indent=2))
+        return
+    if isinstance(data, dict):
+        for k, v in data.items():
+            print(f"{k}: {v}")
+    elif isinstance(data, list):
+        if not data:
+            print("(empty)")
+        for item in data:
+            print(json.dumps(item))
     else:
-        if isinstance(data, dict):
-            for k, v in data.items():
-                print(f"{k}: {v}")
-        elif isinstance(data, list):
-            if not data:
-                print("(empty)")
-            for item in data:
-                print(json.dumps(item))
-        else:
-            print(data)
+        print(data)
 
 
 def main():
     p = argparse.ArgumentParser(prog="nord-update")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    for name in ("check", "status", "history", "snapshots"):
+    for name in ("check", "status", "download", "history", "snapshots", "recover"):
         sp = sub.add_parser(name)
         sp.add_argument("--json", action="store_true")
 
-    sp_dl = sub.add_parser("download")
-    sp_dl.add_argument("--dry-run", action="store_true")
-    sp_dl.add_argument("--json", action="store_true")
-
     sp_ap = sub.add_parser("apply")
-    sp_ap.add_argument("--dry-run", action="store_true")
     sp_ap.add_argument("--force-battery", action="store_true")
+    sp_ap.add_argument("--allow-downgrade", action="store_true")
     sp_ap.add_argument("--json", action="store_true")
 
     sp_rb = sub.add_parser("rollback")
     sp_rb.add_argument("snapshot_id", nargs="?", default=None)
-    sp_rb.add_argument("--dry-run", action="store_true")
     sp_rb.add_argument("--json", action="store_true")
 
     sp_ch = sub.add_parser("channel")
@@ -68,32 +84,16 @@ def main():
     sp_ch.add_argument("--json", action="store_true")
 
     args = p.parse_args()
-    try:
-        if args.cmd == "check":
-            out(upd.check_updates(), args.json)
-        elif args.cmd == "status":
-            st = upd.load_state()
-            st["preflight"] = upd.check_preflight()
-            st["snapshots"] = upd.list_snapshots()
-            out(st, args.json)
-        elif args.cmd == "download":
-            out(upd.download_updates(dry_run=args.dry_run), args.json)
-        elif args.cmd == "apply":
-            out(upd.apply_updates(dry_run=args.dry_run, force_battery=args.force_battery), args.json)
-        elif args.cmd == "history":
-            out(upd.get_history(), args.json)
-        elif args.cmd == "snapshots":
-            out(upd.list_snapshots(), args.json)
-        elif args.cmd == "rollback":
-            out(upd.rollback_snapshot(snapshot_id=args.snapshot_id, dry_run=args.dry_run), args.json)
-        elif args.cmd == "channel":
-            if args.name:
-                out(upd.set_channel(args.name), args.json)
-            else:
-                out({"channel": upd.read_conf().get("channel", "stable")}, args.json)
-    except Exception as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        sys.exit(1)
+    params = {}
+    if args.cmd == "apply":
+        params = {"force_battery": args.force_battery, "allow_downgrade": args.allow_downgrade}
+    elif args.cmd == "rollback":
+        params = {"snapshot_id": args.snapshot_id}
+    elif args.cmd == "channel":
+        params = {"name": args.name}
+
+    res = rpc_call(args.cmd, params)
+    render(res, args.json)
 
 
 if __name__ == "__main__":

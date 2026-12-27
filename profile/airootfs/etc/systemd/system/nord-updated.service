@@ -1,15 +1,16 @@
 [Unit]
-Description=NØRD DECK OS Native Update Service (nord-updated)
+Description=NØRD DECK OS Transactional Update Daemon (nord-updated)
 After=network-online.target dbus.service
 Wants=dbus.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/nord-updated
+ExecStart=/usr/local/bin/nord-updated --daemon
 Restart=on-failure
-RestartSec=5
+RestartSec=3
 StateDirectory=nord-update
 RuntimeDirectory=nord-update
+RuntimeDirectoryMode=0755
 NoNewPrivileges=false
 ProtectHome=read-only
 

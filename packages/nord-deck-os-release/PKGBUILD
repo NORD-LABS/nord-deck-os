@@ -1,0 +1,31 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-deck-os-release
+pkgver=0.3.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS version metadata, channel repository config, and os-release branding"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+backup=('etc/nord/update.conf' 'etc/pacman.d/nord-channel.conf')
+source=()
+
+package() {
+  install -dm0755 "${pkgdir}/etc/nord" "${pkgdir}/etc/pacman.d/hooks"
+  cat > "${pkgdir}/etc/nord/os-release.json" <<EOF
+{
+  "name": "NØRD DECK OS",
+  "version": "0.3.0-alpha.1",
+  "codename": "Sentinel",
+  "channel": "stable",
+  "arch": "x86_64",
+  "hardware": "jupiter"
+}
+EOF
+  cat > "${pkgdir}/etc/pacman.d/nord-channel.conf" <<'EOF'
+# Managed by nord-updated — active NØRD DECK OS release channel repository
+# Channel: stable
+[nord-stable]
+SigLevel = Required DatabaseRequired
+Server = https://nord-labs.github.io/nord-deck-os/repo/stable/$arch
+EOF
+}
