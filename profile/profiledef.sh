@@ -6,7 +6,7 @@ iso_name="nord-deck-os"
 iso_label="NORD_DECK_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="NØRD DECK OS"
 iso_application="NØRD DECK OS — Omarchy Gaming Linux for Steam Deck"
-iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
+iso_version="${NORD_ISO_VERSION:-$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)}"
 install_dir="arch"
 bootmodes=('uefi.systemd-boot')
 pacman_conf="pacman.conf"

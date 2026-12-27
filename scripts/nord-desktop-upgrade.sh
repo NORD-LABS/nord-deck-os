@@ -70,7 +70,7 @@ cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/nord-pistach
 cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/aurora-classic" "${TARGET_HOME}/.config/omarchy/themes/"
 cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/nord" "${TARGET_HOME}/.config/omarchy/themes/"
 cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/plugins/nord."* "${TARGET_HOME}/.config/omarchy/plugins/"
-cp -f "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/shell.json" "${TARGET_HOME}/.config/omarchy/shell.json"
+cp -f "${REPO_DIR}/profile/airootfs/usr/share/nord/skel-overrides/.config/omarchy/shell.json" "${TARGET_HOME}/.config/omarchy/shell.json"
 cp -f "${REPO_DIR}/profile/airootfs/etc/skel/.config/systemd/user/nord-wallpaper-guard.service" \
       "${TARGET_HOME}/.config/systemd/user/nord-wallpaper-guard.service"
 [[ -f "${TARGET_HOME}/.config/nord/desktop.json" ]] || \

@@ -242,6 +242,11 @@ else
     mkdir -p /mnt/var/cache/pacman/pkg
     cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
   fi
+  if grep -q "@NORD_LOCAL_REPO@" "${PACMAN_CONF}"; then
+    TMP_PACMAN_CONF="$(mktemp /tmp/nord-online-pacman.XXXXXX.conf)"
+    sed "s|@NORD_LOCAL_REPO@|/opt/nord-local-repo|g" "${PACMAN_CONF}" > "${TMP_PACMAN_CONF}"
+    PACMAN_CONF="${TMP_PACMAN_CONF}"
+  fi
   if ! pacstrap -C "${PACMAN_CONF}" /mnt "${PKGS[@]}"; then
     die "pacstrap failed — refusing to finalize a partial/broken installation. Check ${LOG_FILE}."
   fi
@@ -290,6 +295,12 @@ for path in \
   /etc/systemd/zram-generator.conf \
   /etc/systemd/system/nord-firstboot.service \
   /etc/systemd/system/nord-updated.service \
+  /etc/systemd/system/nord-update-healthcheck.service \
+  /usr/share/dbus-1/system.d/org.nordlabs.Update1.conf \
+  /usr/share/polkit-1/actions/org.nordlabs.update.policy \
+  /usr/share/pacman/keyrings/nord.gpg \
+  /usr/share/pacman/keyrings/nord-trusted \
+  /usr/share/pacman/keyrings/nord-revoked \
   /etc/mkinitcpio.conf.d/99-nord-plymouth.conf \
   /usr/local/bin/nord-* \
   /usr/local/bin/steamos-session-select \
@@ -333,6 +344,8 @@ done
 
 systemctl enable greetd.service
 systemctl enable nord-firstboot.service
+systemctl enable nord-updated.service
+systemctl enable nord-update-healthcheck.service
 systemctl enable steam-powerbuttond.service
 systemctl enable haveged.service
 systemctl enable NetworkManager.service

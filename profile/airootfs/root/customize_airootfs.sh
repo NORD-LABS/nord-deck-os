@@ -54,7 +54,13 @@ fi
 # the build chroot). Call the real mkinitcpio directly.
 /usr/bin/mkinitcpio -p "${PKGBASE}"
 
-# 5. Mask Omarchy splash units that bind to a display manager — there is
+# 5. Overlay NØRD /etc/skel defaults AFTER pacstrap so they never conflict
+#    with upstream omarchy-settings during pacman installation.
+if [[ -d /usr/share/nord/skel-overrides ]]; then
+  cp -a /usr/share/nord/skel-overrides/. /etc/skel/
+fi
+
+# 6. Mask Omarchy splash units that bind to a display manager — there is
 #    none in the live environment, and Plymouth is already masked.
 for hook in omarchy-splash-hold.service omarchy-shutdown-splash.service; do
   ln -sf /dev/null "/etc/systemd/system/${hook}"

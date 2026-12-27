@@ -56,7 +56,13 @@ echo "==> Rebuilding signed pacman DB (nord-local.db.tar.zst)"
 (
   cd "${TARGET_REPO}"
   rm -f nord-local.db* nord-local.files*
-  repo-add --sign --key "${FPR}" nord-local.db.tar.zst ./*.pkg.tar.*
+  shopt -s nullglob
+  pkgs=()
+  for p in ./*.pkg.tar.zst ./*.pkg.tar.xz; do
+    [[ "${p}" == *.sig ]] && continue
+    pkgs+=("${p}")
+  done
+  repo-add --sign --key "${FPR}" nord-local.db.tar.zst "${pkgs[@]}"
 )
 
 if (( EXPORT_KEYRING )); then

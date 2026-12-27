@@ -23,6 +23,8 @@ secrets/
 .DS_Store
 aur-builds/
 .qemu/
+.vm-work/
+.vm-checkpoint/
 profile/airootfs/opt/nord-local-repo/
 profile/airootfs/opt/pkg-cache/
 
