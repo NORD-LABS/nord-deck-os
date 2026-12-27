@@ -238,6 +238,11 @@ build_boot_initrd() {
       cp -a "/usr/lib/modules/${kver}/${subdir}/." "${d}/usr/lib/modules/${kver}/${subdir}/"
     fi
   done
+  # Decompress fat/vfat/nls .ko.zst -> .ko so insmod loads them with zero external deps
+  find "${d}/usr/lib/modules/${kver}/kernel/fs/fat" "${d}/usr/lib/modules/${kver}/kernel/fs/nls" -name '*.ko.zst' -exec zstd -q -d --rm {} \; 2>/dev/null || true
+  for applet in insmod; do
+    ln -sf busybox "${d}/bin/${applet}"
+  done
   ln -sfn /usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
 
   cat > "${d}/init" <<'INIT'
@@ -246,8 +251,13 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
-for m in virtio_pci virtio_blk btrfs fat nls_cp437 nls_iso8859_1 nls_ascii nls_utf8 vfat; do
+for m in virtio_pci virtio_blk btrfs; do
   modprobe "$m" 2>/dev/null || true
+done
+for ko in fat nls_cp437 nls_iso8859-1 nls_ascii nls_utf8 vfat; do
+  for p in /usr/lib/modules/*/kernel/fs/fat/${ko}.ko /usr/lib/modules/*/kernel/fs/nls/${ko}.ko; do
+    [ -f "$p" ] && insmod "$p" 2>/dev/null || true
+  done
 done
 sleep 1
 mount -t btrfs -o subvol=@ /dev/vda /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; poweroff -f; }
