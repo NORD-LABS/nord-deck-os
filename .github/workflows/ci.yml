@@ -107,10 +107,12 @@ jobs:
 
       - name: Run full 6-phase OVMF Secure Boot + swtpm test in Arch container
         run: |
-          docker run --rm -v "$PWD":/src -w /src archlinux:latest bash -c '
+          docker run --rm --privileged -v "$PWD":/src -w /src archlinux:latest bash -c '
             set -euo pipefail
             pacman -Syu --noconfirm --needed \
               qemu-base edk2-ovmf swtpm sbctl sbsigntools \
-              age gnupg mtools util-linux cpio gzip busybox linux python
+              age gnupg mtools util-linux cpio gzip busybox linux python \
+              btrfs-progs dosfstools gptfdisk jq zstd tar
             ./tests/test-eac-qemu-ovmf.sh
+            ./tests/test-redteam-qemu-vm.sh
           '
