@@ -3,6 +3,6 @@ Type=Application
 Name=NØRD Storage
 Comment=NØRD DECK OS native storage application
 Exec=/usr/local/bin/nord-storage
-Icon=nord-control-center
+Icon=nord-storage
 Categories=System;Settings;
 Terminal=false

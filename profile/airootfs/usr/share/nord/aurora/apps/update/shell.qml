@@ -19,7 +19,9 @@ ShellRoot {
   property string sigStatus: "unchecked"
   property string sbStatus: "unchecked"
   property bool rebootReq: false
+  property bool interruptedTx: false
   property string lastError: ""
+  property bool busy: false
   property var changelog: []
   property var historyList: []
   property var snapshotList: []
@@ -31,6 +33,7 @@ ShellRoot {
   }
 
   function runAction(args) {
+    app.busy = true
     actProc.command = args
     actProc.running = true
   }
@@ -52,6 +55,7 @@ ShellRoot {
           app.sigStatus = d.signature_status || "unchecked"
           app.sbStatus = d.secure_boot_status || "unchecked"
           app.rebootReq = Boolean(d.reboot_required)
+          app.interruptedTx = Boolean(d.interrupted_transaction)
           app.lastError = d.last_error || ""
           app.changelog = d.changelog || []
           app.snapshotList = d.snapshots || []
@@ -74,7 +78,10 @@ ShellRoot {
 
   Process {
     id: actProc
-    onExited: app.refresh()
+    onExited: {
+      app.busy = false
+      app.refresh()
+    }
   }
 
   Timer {
@@ -209,6 +216,14 @@ ShellRoot {
                   font.pixelSize: NordTokens.typeCaption
                   wrapMode: Text.WordWrap
                   Layout.fillWidth: true
+                }
+
+                NordButton {
+                  visible: app.interruptedTx
+                  Layout.fillWidth: true
+                  variant: "danger"
+                  label: "Récupérer la transaction interrompue (nord-update recover)"
+                  onTriggered: app.runAction(["/usr/local/bin/nord-update", "recover"])
                 }
 
                 RowLayout {

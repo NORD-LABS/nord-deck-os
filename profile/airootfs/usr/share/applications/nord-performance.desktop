@@ -3,6 +3,6 @@ Type=Application
 Name=NØRD Performance
 Comment=NØRD DECK OS native performance application
 Exec=/usr/local/bin/nord-performance
-Icon=nord-control-center
+Icon=nord-performance
 Categories=System;Settings;
 Terminal=false
