@@ -211,23 +211,25 @@ MKEOF
   rm -rf "${d}" && mkdir -p "${d}"
   (cd "${d}" && cpio -id --quiet < "${ir}.base" 2>/dev/null || true)
   mkdir -p "${d}"/{mnt/root,mnt/home,mnt/boot}
+  rm -f "${d}/init"
   cat > "${d}/init" <<'INIT'
-#!/usr/bin/busybox sh
-/usr/bin/busybox mount -t proc proc /proc
-/usr/bin/busybox mount -t sysfs sysfs /sys
-/usr/bin/busybox mount -t devtmpfs devtmpfs /dev
+#!/bin/sh
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
 for m in virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1; do
-  /usr/bin/modprobe "$m" 2>/dev/null || true
+  modprobe "$m" 2>/dev/null || true
 done
-/usr/bin/busybox sleep 1
-/usr/bin/busybox mount -t btrfs -o subvol=@ /dev/vda /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; /usr/bin/busybox poweroff -f; }
-/usr/bin/busybox mount -t btrfs -o subvol=@home /dev/vda /mnt/home || { echo "CRUCIBLE_BOOT_FAIL=home"; /usr/bin/busybox poweroff -f; }
-/usr/bin/busybox mount -t vfat /dev/vdb /mnt/boot || { echo "CRUCIBLE_BOOT_FAIL=esp"; /usr/bin/busybox poweroff -f; }
-echo "CRUCIBLE_BOOT_VERSION=$(/usr/bin/busybox cat /mnt/root/etc/nord/crucible-version 2>/dev/null)"
-echo "CRUCIBLE_BOOT_KERNEL=$(/usr/bin/busybox cat /mnt/boot/vmlinuz-marker 2>/dev/null)"
-echo "CRUCIBLE_BOOT_SAVE=$(/usr/bin/busybox cat /mnt/home/deck/crucible-save.dat 2>/dev/null)"
-/usr/bin/busybox umount /mnt/boot /mnt/home /mnt/root
-/usr/bin/busybox poweroff -f
+sleep 1
+mount -t btrfs -o subvol=@ /dev/vda /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; poweroff -f; }
+mount -t btrfs -o subvol=@home /dev/vda /mnt/home || { echo "CRUCIBLE_BOOT_FAIL=home"; poweroff -f; }
+mount -t vfat /dev/vdb /mnt/boot || { echo "CRUCIBLE_BOOT_FAIL=esp"; poweroff -f; }
+echo "CRUCIBLE_BOOT_VERSION=$(cat /mnt/root/etc/nord/crucible-version 2>/dev/null)"
+echo "CRUCIBLE_BOOT_KERNEL=$(cat /mnt/boot/vmlinuz-marker 2>/dev/null)"
+echo "CRUCIBLE_BOOT_SAVE=$(cat /mnt/home/deck/crucible-save.dat 2>/dev/null)"
+umount /mnt/boot /mnt/home /mnt/root
+poweroff -f
 INIT
   chmod +x "${d}/init"
   (cd "${d}" && find . | cpio -o -H newc --quiet | gzip -1 > "${ir}")
