@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Welcome
+Comment=NØRD DECK OS native welcome application
+Exec=/usr/local/bin/nord-welcome
+Icon=nord-control-center
+Categories=System;Settings;
+Terminal=false

@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""NØRD Core — unified real-hardware & system backend for NØRD Ecosystem apps.
+
+Zero simulated telemetry: every value comes from real kernel/sysfs/CLI backends.
+Commands:
+  nord-core-backend connect
+  nord-core-backend storage
+  nord-core-backend store-list
+  nord-core-backend diagnostics
+  nord-core-backend diagnostics-export
+"""
+import datetime
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+
+def cmd(args):
+    try:
+        return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception:
+        return ""
+
+
+def read_text(p):
+    try:
+        return pathlib.Path(p).read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+
+
+def dir_size_mib(path):
+    total = 0
+    p = pathlib.Path(path)
+    if not p.exists():
+        return 0.0
+    for root, _, files in os.walk(p):
+        for fn in files:
+            try:
+                total += (pathlib.Path(root) / fn).stat().st_size
+            except OSError:
+                pass
+    return round(total / (1024 * 1024), 1)
+
+
+def get_connect():
+    wifi_list = []
+    nm = cmd(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "no"])
+    for ln in nm.splitlines()[:12]:
+        parts = ln.split(":")
+        if len(parts) >= 4 and parts[1]:
+            wifi_list.append({
+                "active": parts[0] == "yes",
+                "ssid": parts[1],
+                "signal": int(parts[2]) if parts[2].isdigit() else 0,
+                "security": parts[3] or "Open",
+            })
+
+    bt_powered = "Powered: yes" in cmd(["bluetoothctl", "show"])
+    bt_devices = []
+    for ln in cmd(["bluetoothctl", "devices", "Paired"]).splitlines()[:10]:
+        parts = ln.split(" ", 2)
+        if len(parts) == 3:
+            mac, name = parts[1], parts[2]
+            info = cmd(["bluetoothctl", "info", mac])
+            bt_devices.append({
+                "mac": mac,
+                "name": name,
+                "connected": "Connected: yes" in info,
+            })
+
+    monitors = []
+    mon_raw = cmd(["hyprctl", "monitors", "-j"])
+    if mon_raw:
+        try:
+            for m in json.loads(mon_raw):
+                monitors.append({
+                    "name": m.get("name", "Display"),
+                    "width": m.get("width", 0),
+                    "height": m.get("height", 0),
+                    "refresh": round(m.get("refreshRate", 60)),
+                })
+        except Exception:
+            pass
+
+    controllers = []
+    for p in sorted(pathlib.Path("/sys/class/input").glob("js*")):
+        cname = read_text(p / "device" / "name")
+        if cname:
+            controllers.append({"device": p.name, "name": cname})
+
+    return {
+        "wifi": wifi_list,
+        "bluetooth_powered": bt_powered,
+        "bluetooth_devices": bt_devices,
+        "monitors": monitors,
+        "controllers": controllers,
+    }
+
+
+def get_storage():
+    volumes = []
+    for mp, label in [("/", "NVMe Root"), ("/home", "NVMe Home"), ("/boot", "EFI Boot")]:
+        if os.path.exists(mp):
+            st = os.statvfs(mp)
+            tot = round((st.f_blocks * st.f_frsize) / (1024 ** 3), 1)
+            free = round((st.f_bavail * st.f_frsize) / (1024 ** 3), 1)
+            used = round(max(0.0, tot - free), 1)
+            volumes.append({"mount": mp, "label": label, "total_gib": tot, "used_gib": used, "free_gib": free})
+
+    # Detect mounted microSD / external media under /run/media
+    media_root = pathlib.Path("/run/media")
+    if media_root.is_dir():
+        for mp in media_root.glob("*/*"):
+            if mp.is_dir():
+                st = os.statvfs(mp)
+                tot = round((st.f_blocks * st.f_frsize) / (1024 ** 3), 1)
+                free = round((st.f_bavail * st.f_frsize) / (1024 ** 3), 1)
+                volumes.append({
+                    "mount": str(mp),
+                    "label": f"External ({mp.name})",
+                    "total_gib": tot,
+                    "used_gib": round(max(0.0, tot - free), 1),
+                    "free_gib": free,
+                })
+
+    home = pathlib.Path.home()
+    libraries = [
+        {"name": "Steam Shader Cache", "size_mib": dir_size_mib(home / ".local/share/Steam/steamapps/shadercache")},
+        {"name": "Mesa Shader Cache", "size_mib": dir_size_mib(home / ".cache/mesa_shader_cache")},
+        {"name": "Heroic Games", "size_mib": dir_size_mib(home / "Games/Heroic")},
+    ]
+    return {"volumes": volumes, "libraries": libraries}
+
+
+CURATED_STORE = [
+    {"id": "net.davidotek.pupgui2", "name": "ProtonUp-Qt", "category": "Gaming", "desc": "Gérer GE-Proton et Wine-GE pour Steam & Lutris"},
+    {"id": "com.heroicgameslauncher.hgl", "name": "Heroic Games Launcher", "category": "Gaming", "desc": "Epic Games, GOG et Amazon Games natif"},
+    {"id": "com.moonlight_stream.Moonlight", "name": "Moonlight", "category": "Streaming", "desc": "Streaming faible latence depuis Sunshine / PC"},
+    {"id": "com.usebottles.bottles", "name": "Bottles", "category": "Gaming", "desc": "Exécuter des logiciels et jeux Windows isolés"},
+    {"id": "dev.vencord.Vesktop", "name": "Vesktop", "category": "Social", "desc": "Client Discord léger avec Wayland & partage d'écran"},
+    {"id": "org.mozilla.firefox", "name": "Firefox", "category": "Web", "desc": "Navigateur web open source rapide et privé"},
+    {"id": "com.obsproject.Studio", "name": "OBS Studio", "category": "Création", "desc": "Capture vidéo et streaming matériel VA-API"},
+    {"id": "org.kde.krita", "name": "Krita", "category": "Création", "desc": "Illustration et retouche graphique"},
+]
+
+
+def get_store_list():
+    installed = set()
+    if shutil.which("flatpak"):
+        out = cmd(["flatpak", "list", "--app", "--columns=application"])
+        installed = {ln.strip() for ln in out.splitlines() if ln.strip()}
+    items = []
+    for app in CURATED_STORE:
+        entry = dict(app)
+        entry["installed"] = app["id"] in installed
+        entry["flatpak_available"] = bool(shutil.which("flatpak"))
+        items.append(entry)
+    return {"apps": items}
+
+
+def get_diagnostics():
+    sb_path = pathlib.Path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+    sb = "Unknown"
+    if sb_path.exists():
+        try:
+            b = sb_path.read_bytes()
+            sb = "Enabled" if len(b) >= 5 and b[4] == 1 else "Disabled"
+        except Exception:
+            pass
+
+    services = {}
+    for svc in ("greetd.service", "nord-updated.service", "plugin_loader.service", "NetworkManager.service", "bluetooth.service"):
+        services[svc] = cmd(["systemctl", "is-active", svc]) or "inactive"
+
+    failed = [ln.strip() for ln in cmd(["systemctl", "--failed", "--no-legend", "--plain"]).splitlines() if ln.strip()]
+    recent_err = cmd(["journalctl", "-p", "err", "-n", "12", "--no-pager", "-o", "short-iso"]).splitlines()
+
+    return {
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "product": read_text("/sys/class/dmi/id/product_name") or "Unknown",
+        "bios": read_text("/sys/class/dmi/id/bios_version") or "Unknown",
+        "kernel": cmd(["uname", "-r"]),
+        "secure_boot": sb,
+        "boot_time": (cmd(["systemd-analyze"]).splitlines() or ["Unavailable"])[0],
+        "services": services,
+        "failed_units": failed,
+        "recent_errors": recent_err[:12],
+    }
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit("Usage: nord-core-backend [connect|storage|store-list|diagnostics|diagnostics-export]")
+    action = sys.argv[1]
+    if action == "connect":
+        print(json.dumps(get_connect(), indent=2))
+    elif action == "storage":
+        print(json.dumps(get_storage(), indent=2))
+    elif action == "store-list":
+        print(json.dumps(get_store_list(), indent=2))
+    elif action == "diagnostics":
+        print(json.dumps(get_diagnostics(), indent=2))
+    elif action == "diagnostics-export":
+        rep = get_diagnostics()
+        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = pathlib.Path.home() / f"nord-diagnostics-{ts}.json"
+        out_path.write_text(json.dumps(rep, indent=2), encoding="utf-8")
+        print(json.dumps({"exported": str(out_path)}))
+    else:
+        sys.exit(f"Unknown action: {action}")
+
+
+if __name__ == "__main__":
+    main()

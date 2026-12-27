@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Storage
+Comment=NØRD DECK OS native storage application
+Exec=/usr/local/bin/nord-storage
+Icon=nord-control-center
+Categories=System;Settings;
+Terminal=false

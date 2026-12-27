@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# NØRD Storage — native Qt 6 / QML app (Aurora 2.0)
+set -euo pipefail
+exec quickshell -p /usr/share/nord/aurora/apps/storage/shell.qml "$@"
