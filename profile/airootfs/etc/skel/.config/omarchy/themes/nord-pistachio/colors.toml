@@ -1,0 +1,31 @@
+# NØRD AURORA 2.0 — Pistachio Palette (Scandinavian Industrial Minimalism)
+mode = "dark"
+
+accent = "#D5E2B4"
+selection = "#2C3626"
+muted = "#84966A"
+
+background = "#131A12"
+dark_background = "#131A12"
+darker_background = "#0D120C"
+lighter_background = "#20291B"
+
+foreground = "#F3F5ED"
+dark_foreground = "#84966A"
+light_foreground = "#D5E2B4"
+bright_foreground = "#F3F5ED"
+
+red = "#E57373"
+yellow = "#E6C775"
+orange = "#DFA06E"
+green = "#A3C985"
+cyan = "#8AB8A8"
+blue = "#8AA8B8"
+magenta = "#B59BC4"
+brown = "#9C846B"
+
+bright_red = "#F08C8C"
+bright_yellow = "#F2D991"
+bright_green = "#D5E2B4"
+bright_cyan = "#A8CFC1"
+bright_blue = "#A5C0CF"

@@ -8,11 +8,17 @@ BarWidget {
   id: root
   moduleName: "nord.overview"
   implicitWidth: 44
-  implicitHeight: Math.max(30, button.implicitHeight)
+  implicitHeight: Math.max(32, button.implicitHeight)
 
   property bool popupOpen: false
   property var windows: []
 
+  readonly property color cSurface: "#2C3626"
+  readonly property color cHover: "#36432F"
+  readonly property color cBorder: "#3B4A34"
+  readonly property color cAccent: "#D5E2B4"
+  readonly property color cText: "#F3F5ED"
+  readonly property color cMuted: "#84966A"
   readonly property string fontUi: "Adwaita Sans"
   readonly property string fontMono: "JetBrainsMono Nerd Font"
 
@@ -70,11 +76,11 @@ BarWidget {
         var ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
         ctx.lineWidth = 1.5
-        ctx.strokeStyle = "#F0F5FC"
+        ctx.strokeStyle = "#F3F5ED"
         ctx.strokeRect(2, 2.5, 6, 5.5)
-        ctx.strokeStyle = "#9BB0CE"
+        ctx.strokeStyle = "#84966A"
         ctx.strokeRect(10, 2.5, 6, 5.5)
-        ctx.strokeStyle = "#6EB0FF"
+        ctx.strokeStyle = "#D5E2B4"
         ctx.strokeRect(2, 10, 14, 5.5)
       }
     }
@@ -97,7 +103,7 @@ BarWidget {
       Text {
         textFormat: Text.PlainText
         text: strings.t("workspaces")
-        color: "#9BB0CE"
+        color: root.cMuted
         font.family: root.fontUi
         font.pixelSize: 12
         font.weight: Font.Medium
@@ -111,18 +117,14 @@ BarWidget {
           Rectangle {
             required property int modelData
             width: (column.width - 24) / 5
-            height: 44
-            radius: 10
-            color: wsMa.containsMouse ? "#162A47" : "#0F1D33"
-            border.width: 1
-            border.color: "#1C2F4C"
-            scale: wsMa.pressed ? 0.96 : 1.0
-            Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuint } }
+            height: 44; radius: 10
+            color: wsMa.containsMouse ? root.cHover : root.cSurface
+            border.width: 1; border.color: root.cBorder
             Text {
               anchors.centerIn: parent
               textFormat: Text.PlainText
               text: String(modelData)
-              color: "#F0F5FC"
+              color: root.cText
               font.family: root.fontMono
               font.pixelSize: 13
               font.weight: Font.DemiBold
@@ -140,7 +142,7 @@ BarWidget {
       Text {
         textFormat: Text.PlainText
         text: strings.t("title")
-        color: "#F0F5FC"
+        color: root.cText
         font.family: root.fontUi
         font.pixelSize: 15
         font.weight: Font.DemiBold
@@ -149,16 +151,14 @@ BarWidget {
       Rectangle {
         visible: root.windows.length === 0
         width: parent.width
-        height: 48
-        radius: 10
-        color: "#0F1D33"
-        border.width: 1
-        border.color: "#1C2F4C"
+        height: 48; radius: 10
+        color: root.cSurface
+        border.width: 1; border.color: root.cBorder
         Text {
           anchors.centerIn: parent
           textFormat: Text.PlainText
           text: strings.t("empty")
-          color: "#9BB0CE"
+          color: root.cMuted
           font.family: root.fontUi
           font.pixelSize: 13
         }
@@ -173,11 +173,9 @@ BarWidget {
 
           Rectangle {
             width: column.width - 116
-            height: 46
-            radius: 10
-            color: "#0F1D33"
-            border.width: 1
-            border.color: "#1C2F4C"
+            height: 46; radius: 10
+            color: root.cSurface
+            border.width: 1; border.color: root.cBorder
             Row {
               anchors.verticalCenter: parent.verticalCenter
               anchors.left: parent.left
@@ -186,9 +184,9 @@ BarWidget {
               spacing: 8
               Rectangle {
                 width: 22; height: 22; radius: 6
-                color: "#142D54"
-                border.width: 1; border.color: "#2E7CFF"
-                Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData.ws; color: "#F0F5FC"; font.family: root.fontMono; font.pixelSize: 11 }
+                color: "#20291B"
+                border.width: 1; border.color: root.cAccent
+                Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: modelData.ws; color: root.cAccent; font.family: root.fontMono; font.pixelSize: 11 }
               }
               Text {
                 width: parent.width - 30
@@ -196,7 +194,7 @@ BarWidget {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: modelData.title
-                color: "#F0F5FC"
+                color: root.cText
                 font.family: root.fontUi
                 font.pixelSize: 13
               }
@@ -209,9 +207,9 @@ BarWidget {
 
           Rectangle {
             width: 52; height: 46; radius: 10
-            color: "#162A47"
-            border.width: 1; border.color: "#1C2F4C"
-            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: strings.t("maximize"); color: "#F0F5FC"; font.family: root.fontUi; font.pixelSize: 12; font.weight: Font.Medium }
+            color: root.cHover
+            border.width: 1; border.color: root.cBorder
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: strings.t("maximize"); color: root.cText; font.family: root.fontUi; font.pixelSize: 12; font.weight: Font.Medium }
             MouseArea {
               anchors.fill: parent
               onClicked: root.bar.run("hyprctl dispatch focuswindow address:" + modelData.addr + " && hyprctl dispatch fullscreen 1")
@@ -220,9 +218,9 @@ BarWidget {
 
           Rectangle {
             width: 52; height: 46; radius: 10
-            color: "#2E141D"
-            border.width: 1; border.color: "#5A2435"
-            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "×"; color: "#F06A7A"; font.family: root.fontUi; font.bold: true; font.pixelSize: 18 }
+            color: "#331A1D"
+            border.width: 1; border.color: "#663137"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "×"; color: "#E57373"; font.family: root.fontUi; font.bold: true; font.pixelSize: 18 }
             MouseArea {
               anchors.fill: parent
               onClicked: { root.bar.run("hyprctl dispatch closewindow address:" + modelData.addr); root.refreshWindows() }

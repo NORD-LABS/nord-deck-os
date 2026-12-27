@@ -7,7 +7,7 @@ BarWidget {
   id: root
   moduleName: "nord.gaming-mode"
   implicitWidth: 44
-  implicitHeight: Math.max(30, button.implicitHeight)
+  implicitHeight: Math.max(32, button.implicitHeight)
 
   property bool popupOpen: false
   readonly property string fontUi: "Adwaita Sans"
@@ -35,13 +35,13 @@ BarWidget {
         ctx.clearRect(0, 0, width, height)
         ctx.lineCap = "round"
         ctx.lineWidth = 1.6
-        ctx.strokeStyle = "#6EB0FF"
+        ctx.strokeStyle = "#D5E2B4"
         ctx.beginPath()
         ctx.roundedRect(1.5, 4.5, 15, 9, 4, 4)
         ctx.stroke()
-        ctx.strokeStyle = "#F0F5FC"
+        ctx.strokeStyle = "#F3F5ED"
         ctx.beginPath(); ctx.moveTo(5.8, 7.2); ctx.lineTo(5.8, 10.8); ctx.moveTo(4.0, 9); ctx.lineTo(7.6, 9); ctx.stroke()
-        ctx.fillStyle = "#F0F5FC"
+        ctx.fillStyle = "#F3F5ED"
         ctx.beginPath(); ctx.arc(11.8, 8.2, 1.0, 0, Math.PI * 2); ctx.fill()
         ctx.beginPath(); ctx.arc(13.6, 9.8, 1.0, 0, Math.PI * 2); ctx.fill()
       }
@@ -65,7 +65,7 @@ BarWidget {
       Text {
         textFormat: Text.PlainText
         text: strings.t("title")
-        color: "#F0F5FC"
+        color: "#F3F5ED"
         font.family: root.fontUi
         font.pixelSize: 16
         font.weight: Font.DemiBold
@@ -76,7 +76,7 @@ BarWidget {
         wrapMode: Text.WordWrap
         textFormat: Text.PlainText
         text: strings.t("subtitle")
-        color: "#9BB0CE"
+        color: "#84966A"
         font.family: root.fontUi
         font.pixelSize: 13
       }
@@ -87,18 +87,14 @@ BarWidget {
 
         Rectangle {
           width: (parent.width - 8) / 2
-          height: 46
-          radius: 10
-          color: confirmArea.containsMouse ? "#478EFF" : "#2E7CFF"
-          border.width: 1
-          border.color: "#6EB0FF"
-          scale: confirmArea.pressed ? 0.97 : 1.0
-          Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuint } }
+          height: 46; radius: 10
+          color: confirmArea.containsMouse ? "#E3EDD0" : "#D5E2B4"
+          border.width: 1; border.color: "#D5E2B4"
           Text {
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: strings.t("confirm")
-            color: "#FFFFFF"
+            color: "#131A12"
             font.family: root.fontUi
             font.pixelSize: 13
             font.weight: Font.DemiBold
@@ -116,18 +112,14 @@ BarWidget {
 
         Rectangle {
           width: (parent.width - 8) / 2
-          height: 46
-          radius: 10
-          color: cancelArea.containsMouse ? "#162A47" : "#0F1D33"
-          border.width: 1
-          border.color: "#1C2F4C"
-          scale: cancelArea.pressed ? 0.97 : 1.0
-          Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutQuint } }
+          height: 46; radius: 10
+          color: cancelArea.containsMouse ? "#36432F" : "#2C3626"
+          border.width: 1; border.color: "#3B4A34"
           Text {
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: strings.t("cancel")
-            color: "#9BB0CE"
+            color: "#F3F5ED"
             font.family: root.fontUi
             font.pixelSize: 13
             font.weight: Font.Medium
