@@ -435,7 +435,8 @@ echo "  [PASS] UEFI Boot #2 (OVMF -> systemd-boot -> GPT ESP): Version B (0.3.0-
 # Confirm post-boot health check under NEW BOOT_ID_2 -> COMPLETED
 start_daemon "${BOOT_ID_2}"
 "${UPD}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
-"${UPD}" status --json | jq -e '.state.status == "COMPLETED"' >/dev/null
+"${UPD}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true' >/dev/null
+[[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json not cleared after confirmed reboot!"
 echo "  [PASS] Post-boot health check confirmed COMPLETED with new boot_id"
 
 # 7. Execute REAL Btrfs @ swap + verified FAT32 ESP restore rollback -> Version A
