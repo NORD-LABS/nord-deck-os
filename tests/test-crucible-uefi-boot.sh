@@ -419,7 +419,7 @@ pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-deck-os-
 echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
 
 # Verify P0-3: Same-boot health check MUST refuse COMPLETED & preserve transaction.json
-"${UPD}" health-check --json | jq -e '.confirmed == false and .reason == "same_boot_session"' >/dev/null
+"${UPD}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
 [[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json deleted before reboot!"
 echo "  [PASS] Real pacman -U upgraded to 0.3.0-alpha.2 + same-boot health-check REFUSED"
 
@@ -433,7 +433,7 @@ echo "  [PASS] UEFI Boot #2 (OVMF -> systemd-boot -> GPT ESP): Version B (0.3.0-
 
 # Confirm post-boot health check under NEW BOOT_ID_2 -> COMPLETED
 start_daemon "${BOOT_ID_2}"
-"${UPD}" health-check --json | jq -e '.healthy == true and .confirmed == true' >/dev/null
+"${UPD}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
 "${UPD}" status --json | jq -e '.state.status == "COMPLETED"' >/dev/null
 echo "  [PASS] Post-boot health check confirmed COMPLETED with new boot_id"
 
