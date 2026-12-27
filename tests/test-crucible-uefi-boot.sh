@@ -80,7 +80,9 @@ ESP_SIZE_SEC=262144          # 128 MiB
 ESP_OFFSET_BYTES=$(( ESP_START_SEC * 512 ))
 ESP_SIZE_BYTES=$(( ESP_SIZE_SEC * 512 ))
 BTRFS_START_SEC=$(( ESP_START_SEC + ESP_SIZE_SEC ))
+BTRFS_SIZE_SEC=782336        # 382 MiB (leaves space before backup GPT header)
 BTRFS_OFFSET_BYTES=$(( BTRFS_START_SEC * 512 ))
+BTRFS_SIZE_BYTES=$(( BTRFS_SIZE_SEC * 512 ))
 
 detach_disk() {
   sync
@@ -92,7 +94,7 @@ detach_disk() {
 
 attach_disk() {
   LOOP_ESP="$(losetup --find --show -o "${ESP_OFFSET_BYTES}" --sizelimit "${ESP_SIZE_BYTES}" "${TMP}/disk.img")"
-  LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" "${TMP}/disk.img")"
+  LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" --sizelimit "${BTRFS_SIZE_BYTES}" "${TMP}/disk.img")"
   mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
   mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
   mount -o subvol=@snapshots "${LOOP_BTRFS}" "${TMP}/mnt/.snapshots"
@@ -254,11 +256,11 @@ INIT
 
 # 4. Create SINGLE real GPT disk.img (Partition 1 = FAT32 ESP, Partition 2 = Btrfs)
 truncate -s 512M "${TMP}/disk.img"
-printf 'label: gpt\nstart=%d, size=%d, type=U\nstart=%d, type=L\n' \
-  "${ESP_START_SEC}" "${ESP_SIZE_SEC}" "${BTRFS_START_SEC}" | sfdisk --wipe=never "${TMP}/disk.img" >/dev/null 2>&1
+printf 'label: gpt\nstart=%d, size=%d, type=U\nstart=%d, size=%d, type=L\n' \
+  "${ESP_START_SEC}" "${ESP_SIZE_SEC}" "${BTRFS_START_SEC}" "${BTRFS_SIZE_SEC}" | sfdisk --wipe=never "${TMP}/disk.img" >/dev/null 2>&1
 
 LOOP_ESP="$(losetup --find --show -o "${ESP_OFFSET_BYTES}" --sizelimit "${ESP_SIZE_BYTES}" "${TMP}/disk.img")"
-LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" "${TMP}/disk.img")"
+LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" --sizelimit "${BTRFS_SIZE_BYTES}" "${TMP}/disk.img")"
 mkfs.vfat -F32 -n NORDEFI "${LOOP_ESP}" >/dev/null
 mkfs.btrfs -f -L nord-root "${LOOP_BTRFS}" >/dev/null
 
