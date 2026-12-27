@@ -1,4 +1,4 @@
-name: NØRD Update Signed Release & Channel Publisher
+name: NØRD Update Signed Release & Multichannel Publisher (Aegis)
 
 on:
   workflow_dispatch:
@@ -6,13 +6,16 @@ on:
       version:
         description: "Release version (e.g. 0.3.0-alpha.1)"
         required: true
+      release_seq:
+        description: "Monotonic integer release sequence (must increase on every release)"
+        required: true
       channel:
         description: "Target channel"
         type: choice
         options: [stable, beta, nightly]
         default: beta
       publish_pages:
-        description: "Publish atomically to GitHub Pages (requires NORD_GPG_PRIVATE_KEY secret)"
+        description: "Publish atomically to GitHub Pages (preserves other channels; requires NORD_GPG_PRIVATE_KEY)"
         type: boolean
         default: false
 
@@ -22,39 +25,62 @@ permissions:
   id-token: write
 
 jobs:
-  build-and-sign:
-    name: Build, sign & publish channel manifest
+  build-sign-publish:
+    name: Build real NØRD packages, sign Manifest V2 & preserve channels
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify signing key secret before signed release
+      - name: Verify production signing secret exists
         env:
           GPG_KEY: ${{ secrets.NORD_GPG_PRIVATE_KEY }}
-          PUB: ${{ inputs.publish_pages }}
         run: |
           if [[ -z "${GPG_KEY}" ]]; then
-            echo "ERROR: NORD_GPG_PRIVATE_KEY secret is not configured." >&2
-            echo "Refusing to publish a signed release without a real production GPG key." >&2
+            echo "ERROR: NORD_GPG_PRIVATE_KEY secret is not configured. Refusing to publish a signed release." >&2
             exit 1
           fi
 
-      - name: Build & sign channel atomically
+      - name: Build all real NØRD packages in Arch container (zero file conflicts)
+        run: |
+          mkdir -p dist-pkgs
+          docker run --rm -v "$PWD":/src -w /src archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm --needed base-devel python tar zstd
+            useradd -m builder
+            chown -R builder:builder /src/dist-pkgs
+            su - builder -c "cd /src && ./scripts/build-nord-packages.sh /src/dist-pkgs"
+          '
+          ls -lh dist-pkgs/*.pkg.tar.zst
+
+      - name: Preserve existing published sibling channels before atomic update
+        run: |
+          mkdir -p site/updates site/repo
+          for ch in stable beta nightly; do
+            if [[ "${ch}" == "${{ inputs.channel }}" ]]; then continue; fi
+            mkdir -p "site/updates/${ch}"
+            curl -fsSL "https://nord-labs.github.io/nord-deck-os/updates/${ch}/manifest.json" -o "site/updates/${ch}/manifest.json" 2>/dev/null || rmdir "site/updates/${ch}" 2>/dev/null || true
+            curl -fsSL "https://nord-labs.github.io/nord-deck-os/updates/${ch}/manifest.json.asc" -o "site/updates/${ch}/manifest.json.asc" 2>/dev/null || true
+          done
+
+      - name: Sign packages, Pacman DB & Manifest V2 atomically
         env:
           GPG_KEY: ${{ secrets.NORD_GPG_PRIVATE_KEY }}
           REL_VER: ${{ inputs.version }}
+          REL_SEQ: ${{ inputs.release_seq }}
           REL_CH: ${{ inputs.channel }}
         run: |
-          GNUPGHOME="$(mktemp -d)"
-          export GNUPGHOME
-          chmod 700 "${GNUPGHOME}"
-          printf '%s' "${GPG_KEY}" | gpg --batch --import
-          FPR="$(gpg --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
-          export NORD_GPG_KEY_ID="${FPR}"
-          mkdir -p site
-          ./scripts/release-channel.sh "${REL_CH}" "${REL_VER}" "$(pwd)/site"
-          gpg --export "${FPR}" > site/nord.gpg
-          sha256sum site/updates/${REL_CH}/manifest.json site/updates/${REL_CH}/manifest.json.asc > site/SHA256SUMS
+          docker run --rm -e GPG_KEY -e REL_VER -e REL_SEQ -e REL_CH -v "$PWD":/src -w /src archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm --needed gnupg python pacman
+            GNUPGHOME="$(mktemp -d)"
+            export GNUPGHOME
+            chmod 700 "${GNUPGHOME}"
+            printf "%s" "${GPG_KEY}" | gpg --batch --import
+            FPR="$(gpg --with-colons --list-secret-keys | awk -F: "\$1 == \"fpr\" { print \$10; exit }")"
+            export NORD_GPG_KEY_ID="${FPR}"
+            ./scripts/release-channel.sh "${REL_CH}" "${REL_VER}" "${REL_SEQ}" /src/site /src/dist-pkgs
+            gpg --export "${FPR}" > /src/site/nord.gpg
+          '
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,7 +95,7 @@ jobs:
 
   deploy-pages:
     if: ${{ inputs.publish_pages }}
-    needs: build-and-sign
+    needs: build-sign-publish
     runs-on: ubuntu-latest
     environment:
       name: github-pages

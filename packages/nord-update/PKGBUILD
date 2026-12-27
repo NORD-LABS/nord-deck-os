@@ -1,0 +1,25 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-update
+pkgver=0.3.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS 2.0 transactional update daemon, IPC CLI, Polkit policy, and post-boot health check"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python' 'pacman' 'btrfs-progs' 'gnupg' 'tar' 'zstd' 'polkit' 'python-dbus' 'python-gobject')
+backup=('etc/nord/update.conf')
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  for bin in nord-updated nord-update nord-update-gui; do
+    install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
+  done
+  install -Dm0644 "${root}/etc/nord/update.conf" "${pkgdir}/etc/nord/update.conf"
+  install -Dm0644 "${root}/etc/dbus-1/system.d/org.nordlabs.Update1.conf" "${pkgdir}/etc/dbus-1/system.d/org.nordlabs.Update1.conf"
+  install -Dm0644 "${root}/usr/share/polkit-1/actions/org.nordlabs.update.policy" "${pkgdir}/usr/share/polkit-1/actions/org.nordlabs.update.policy"
+  install -Dm0644 "${root}/etc/systemd/system/nord-updated.service" "${pkgdir}/usr/lib/systemd/system/nord-updated.service"
+  install -Dm0644 "${root}/etc/systemd/system/nord-update-healthcheck.service" "${pkgdir}/usr/lib/systemd/system/nord-update-healthcheck.service"
+  install -Dm0644 "${root}/usr/share/applications/nord-update.desktop" "${pkgdir}/usr/share/applications/nord-update.desktop"
+  install -Dm0644 "${root}/usr/share/icons/hicolor/scalable/apps/nord-update.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/nord-update.svg"
+}
