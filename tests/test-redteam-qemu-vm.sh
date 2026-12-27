@@ -204,11 +204,12 @@ build_boot_initrd() {
 MODULES=(virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1)
 BINARIES=(busybox)
 HOOKS=(base modconf)
+COMPRESSION="cat"
 MKEOF
   mkinitcpio -k "${kver}" -c "${TMP}/crucible-mkinitcpio.conf" -g "${ir}.base" >/dev/null 2>&1
   local d="${TMP}/ir-root"
   rm -rf "${d}" && mkdir -p "${d}"
-  (cd "${d}" && zstd -dc "${ir}.base" 2>/dev/null || gzip -dc "${ir}.base" 2>/dev/null || cat "${ir}.base") | (cd "${d}" && cpio -id --quiet 2>/dev/null || true)
+  (cd "${d}" && cpio -id --quiet < "${ir}.base" 2>/dev/null || true)
   mkdir -p "${d}"/{mnt/root,mnt/home,mnt/boot}
   cat > "${d}/init" <<'INIT'
 #!/usr/bin/busybox sh
