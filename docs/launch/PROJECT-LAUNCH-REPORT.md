@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-27  
 **Repository:** `https://github.com/NORD-LABS/nord-deck-os`  
-**Main HEAD (post-PR #9):** `b3935829c3b0934bb576ee3b0b29bfe7f7cf934e`  
-**Overall Release Gate Verdict:** **RELEASE BLOCKED** (Engineering & VM/CI gates 100% **VERIFIED/PASSED**; public release gated strictly on owner production GPG secret `NORD_GPG_PRIVATE_KEY`, final archiso build, and explicit owner approval before physical Steam Deck OS upgrade + reboot).
+**Main HEAD (post-PR #11):** `db90d802757c4e6a4e9645921e43460d446d9485`  
+**Overall Release Gate Verdict:** **DRAFT PRE-RELEASE READY / FINAL PUBLISH BLOCKED** — Production GPG signing, signed Beta repository (`https://nord-labs.github.io/nord-deck-os/`), live client GPG/SHA-256 verification, 7 real packages, Crucible UEFI VM proof, and Draft GitHub Release `v0.3.0-alpha.1` are all **VERIFIED/PASSED**. Remaining gates: privileged `mkarchiso` ISO build (`BLOCKED` pending owner approval) and physical Steam Deck LCD upgrade (`WAITING_FOR_OWNER` — TOTK recompilation protected).
 
 ---
 
@@ -19,10 +19,11 @@
 | **7 Real NØRD Packages (`0.3.0alpha1-1`)** | **VERIFIED** | `./scripts/build-nord-packages.sh` built all 7 packages (`74` files, `0` conflicts). SHA-256 recorded in §4. |
 | **Steam Deck LCD Non-Destructive Deploy** | **VERIFIED** | Hardened `nord-updated` deployed to `192.168.2.62`; `nord-updated.service` active; `nord-update health-check` → `healthy: true`, `secure_boot: "verified"`, `current_boot_id` live. |
 | **Mirror `deck.iso-nord.ca`** | **VERIFIED** | Reachable (`HTTP/2 200` via Cloudflare YUL); existing live ISO untouched. |
-| **Production GPG Key (`NORD_GPG_PRIVATE_KEY`)** | **BLOCKED** | `gh secret list` reports `no secrets found`. Requires owner offline root key + release subkey upload (see §6). |
-| **Signed Public Release `v0.3.0-alpha.1` (GitHub + Pages)** | **BLOCKED** | Refused per Directive 0 until `NORD_GPG_PRIVATE_KEY` is configured and real signed packages are published. |
-| **Final `v0.3.0-alpha.1` ISO Build & VM Install** | **BLOCKED** | Requires full `mkarchiso` build once production keyring (`nord-keyring`) embeds the production public key. |
-| **Physical Steam Deck OS Upgrade + Reboot** | **BLOCKED** | Requires signed Beta repository + explicit owner approval (see §7). |
+| **Production GPG Key (`NORD_GPG_PRIVATE_KEY`)** | **VERIFIED** | Ed25519 master `[C]` (`B4B9 8F51 D5B2 0E16 2D8A 9A32 4BCF AAFD 8B3F 8D69`) stored locally in `~/.nord-labs-gpg/` (0700) + revocation cert; signing subkey `[S]` (`FE2A 9012 138C 1C87 3812 FA15 CB55 A2EB 85F7 48AF`, expires `2028-12-26`) configured in GitHub Secrets; public-only `nord.gpg` merged in PR #11 (`db90d80`). |
+| **Signed Beta Repository (`v0.3.0-alpha.1`, GitHub Pages)** | **VERIFIED** | Workflow Run [`52133161323`](https://github.com/NORD-LABS/nord-deck-os/actions/runs/52133161323) (46s build + 9s Pages deploy). All 7 `.pkg.tar.zst` + `.sig`, `nord-beta.db.tar.zst` + `.sig`, and `manifest.json` + `.asc` verified live via HTTPS using public-only `nord.gpg` + independent `nord-update check` (`signature_status: "verified"`). |
+| **GitHub Release `v0.3.0-alpha.1` (Draft Pre-Release)** | **VERIFIED (DRAFT)** | Created at [`releases/tag/untagged-598c869e4c024f999378`](https://github.com/NORD-LABS/nord-deck-os/releases/tag/untagged-598c869e4c024f999378) with 20 signed assets (7 packages + 7 `.sig` + `manifest.json`/`.asc` + `SHA256SUMS`/`.asc` + `nord.gpg` + SBOM). Kept in **Draft** until final ISO + hardware confirmation. |
+| **Final `v0.3.0-alpha.1` ISO Build & VM Install** | **BLOCKED** | `/usr/bin/mkarchiso` and 230 GiB free space verified on dev host; requires explicit privileged `sudo` approval to run `mkarchiso` (`sudo -n` disabled; no bypass attempted). Existing live ISO on `https://deck.iso-nord.ca` untouched. |
+| **Physical Steam Deck OS Upgrade + Reboot** | **WAITING_FOR_OWNER** | **ZERO contact with Steam Deck (`192.168.2.62`)** during TOTK recompilation. Awaiting explicit owner confirmation that TOTK recompilation is complete and upgrade is authorized. |
 | **Unplugged Gaming / 50x Suspend-Resume Hardware Campaign** | **NOT TESTED** | Requires interactive owner gaming/battery coordination (non-blocking for alpha release gate per Phase 7). |
 
 ---
