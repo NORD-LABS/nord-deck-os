@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
-"""NØRD DECK OS — nord-updated (Project Sentinel hardened transactional daemon).
+"""NØRD DECK OS — nord-updated 2.0 (Project Aegis Transactional Update Daemon).
 
-Security & Reliability Invariants:
-1. Single transactional daemon with global flock mutex (blocks concurrent ops).
-2. Mandatory GPG signature, expiry (anti-replay), channel, and semver (anti-downgrade)
-   verification of manifest.json before any apply transaction.
-3. Real distinct channels (stable/beta/nightly) writing /etc/pacman.d/nord-channel.conf.
-4. Real byte-counted download progress & speed (no arbitrary constants).
-5. Mandatory Btrfs topology validation + pre-update snapshot + verified ESP backup
-   (.tar.zst + .sha256 + tar -t) BEFORE any system mutation.
-6. Strict rollback refusing to proceed if matching ESP backup is missing or corrupt.
-7. Strict Secure Boot gate before & after: unsigned EFI/kernel binary when SB is ON
-   fails the transaction (failed_secure_boot), never declared success.
-8. Persistent crash journal (transaction.json) with startup interruption detection
-   and explicit 'recover' command.
-9. Real Unix-socket JSON-RPC IPC (+ D-Bus org.nordlabs.Update1) with SO_PEERCRED
-   and Polkit (pkcheck) authorization. Fails fast if IPC cannot bind.
+Implements:
+- 18-state transactional state machine with durable fsync'd journal (transaction.json)
+- Release Manifest V2 (schema_version=2, mandatory expires_utc, monotonic release_seq
+  anti-replay, Arch vercmp version comparison, strict URL/SHA-256/size validation)
+- Coupled package download -> cryptographic verification -> direct pacman installation
+  from verified staging directory (zero TOCTOU artifact swap)
+- Real chunked streaming byte counter & transfer speed (no arbitrary constants)
+- Deterministic Aegis Recovery Engine (inspects live Pacman lock, Btrfs topology, ESP
+  backup integrity, reconciles or rolls back before clearing journal)
+- Strict Secure Boot pre-check & post-check (transitions to ROLLBACK_REQUIRED on failure)
+- Post-Boot Health Check (BOOT_PENDING -> HEALTH_CHECK -> COMPLETED / ROLLBACK_REQUIRED)
+- Strict production isolation: test hooks ONLY active when launched with --test-sandbox
+  (never passed by systemd unit nord-updated.service)
 """
 import datetime
 import fcntl
@@ -33,28 +31,57 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
+import uuid
 
-STATE_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_STATE_DIR", "/var/lib/nord-update"))
-RUN_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_RUN_DIR", "/run/nord-update"))
-CONF_PATH = pathlib.Path(os.environ.get("NORD_UPDATE_CONF", "/etc/nord/update.conf"))
-CHANNEL_CONF_PATH = pathlib.Path(os.environ.get("NORD_UPDATE_CHANNEL_CONF", "/etc/pacman.d/nord-channel.conf"))
-OS_RELEASE_JSON = pathlib.Path(os.environ.get("NORD_OS_RELEASE", "/etc/nord/os-release.json"))
-KEYRING_GPG = pathlib.Path(os.environ.get("NORD_UPDATE_KEYRING", "/usr/share/pacman/keyrings/nord.gpg"))
-SNAP_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_SNAP_DIR", "/.snapshots"))
-BOOT_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_BOOT_DIR", "/boot"))
-ROOT_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_ROOT_DIR", "/"))
-PACMAN_CACHE_DIR = pathlib.Path(os.environ.get("NORD_UPDATE_CACHE_DIR", "/var/cache/pacman/pkg"))
+TEST_SANDBOX = "--test-sandbox" in sys.argv
+
+
+def _cfg_path(env_key, default):
+    if TEST_SANDBOX and env_key in os.environ:
+        return pathlib.Path(os.environ[env_key])
+    return pathlib.Path(default)
+
+
+STATE_DIR = _cfg_path("NORD_UPDATE_STATE_DIR", "/var/lib/nord-update")
+RUN_DIR = _cfg_path("NORD_UPDATE_RUN_DIR", "/run/nord-update")
+CONF_PATH = _cfg_path("NORD_UPDATE_CONF", "/etc/nord/update.conf")
+CHANNEL_CONF_PATH = _cfg_path("NORD_UPDATE_CHANNEL_CONF", "/etc/pacman.d/nord-channel.conf")
+OS_RELEASE_JSON = _cfg_path("NORD_OS_RELEASE", "/etc/nord/os-release.json")
+KEYRING_GPG = _cfg_path("NORD_UPDATE_KEYRING", "/usr/share/pacman/keyrings/nord.gpg")
+SNAP_DIR = _cfg_path("NORD_UPDATE_SNAP_DIR", "/.snapshots")
+BOOT_DIR = _cfg_path("NORD_UPDATE_BOOT_DIR", "/boot")
+ROOT_DIR = _cfg_path("NORD_UPDATE_ROOT_DIR", "/")
+PACMAN_DB_LOCK = _cfg_path("NORD_UPDATE_PACMAN_LOCK", "/var/lib/pacman/db.lck")
 
 STATE_FILE = STATE_DIR / "state.json"
 HISTORY_FILE = STATE_DIR / "history.json"
 TX_JOURNAL_FILE = STATE_DIR / "transaction.json"
+SEQ_FILE = STATE_DIR / "last_release_seq"
 LOG_FILE = STATE_DIR / "nord-updated.jsonl"
 ESP_BACKUP_DIR = STATE_DIR / "esp-backups"
+STAGING_DIR = STATE_DIR / "verified-pkgs"
 SOCK_PATH = RUN_DIR / "nord-updated.sock"
 LOCK_PATH = RUN_DIR / "transaction.lock"
 
 VALID_CHANNELS = ("stable", "beta", "nightly")
+VALID_SNAP_RE = re.compile(r"^nord-pre-update-[0-9]{8}-[0-9]{6}(-[0-9a-f]{4,8})?$")
+HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+# Full 18-state machine
+STATES = {
+    "IDLE", "CHECKING", "VERIFYING_MANIFEST", "RESOLVING_TRANSACTION",
+    "DOWNLOADING", "VERIFYING_PACKAGES", "PREFLIGHT", "SNAPSHOTTING",
+    "APPLYING", "VERIFYING_SYSTEM", "REBOOT_REQUIRED", "BOOT_PENDING",
+    "HEALTH_CHECK", "COMPLETED", "ROLLBACK_REQUIRED", "ROLLING_BACK",
+    "RECOVERY_REQUIRED", "FAILED",
+}
+
+
+def _env_sandbox(key, default=None):
+    return os.environ.get(key, default) if TEST_SANDBOX else default
 
 
 def now_utc():
@@ -65,37 +92,57 @@ def parse_utc(ts):
     return datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
 
 
-def parse_semver(ver):
-    """Compare semantic versions like 0.2.0 < 0.3.0-alpha.1 < 0.3.0."""
-    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", str(ver or "0.0.0").strip())
-    if not m:
-        return (0, 0, 0, 0, "")
-    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    pre = m.group(4)
-    # Release (no prerelease) sorts higher than prerelease
-    return (major, minor, patch, 1 if pre is None else 0, pre or "")
+def arch_vercmp(v1, v2):
+    """Arch-compliant version comparison using /usr/bin/vercmp when present."""
+    if shutil.which("vercmp"):
+        res = subprocess.run(["vercmp", str(v1), str(v2)], capture_output=True, text=True)
+        if res.returncode == 0 and res.stdout.strip().lstrip("-").isdigit():
+            return int(res.stdout.strip())
+    # Fallback faithful Arch epoch:ver-rel comparator
+    def _split(v):
+        v = str(v or "0").lstrip("v")
+        epoch = 0
+        if ":" in v:
+            e, v = v.split(":", 1)
+            epoch = int(e) if e.isdigit() else 0
+        rel = ""
+        if "-" in v:
+            v, rel = v.rsplit("-", 1)
+        parts = [int(p) if p.isdigit() else p for p in re.findall(r"\d+|[a-zA-Z]+", v)]
+        # Prerelease markers (alpha/beta/rc) sort before final release
+        is_pre = any(isinstance(p, str) and p.lower() in ("alpha", "beta", "rc", "dev") for p in parts)
+        return (epoch, [p for p in parts if isinstance(p, int)], 0 if is_pre else 1, str(parts), rel)
+    a, b = _split(v1), _split(v2)
+    return -1 if a < b else (1 if a > b else 0)
+
+
+def durable_write_json(path, obj):
+    """Crash-safe atomic write with fsync on file and parent directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    data = (json.dumps(obj, indent=2) + "\n").encode("utf-8")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(path))
+    dir_fd = os.open(str(path.parent), os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def log_event(level, event, details=None):
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        rec = {
-            "ts": now_utc(),
-            "level": level,
-            "event": event,
-            "details": details or {},
-        }
+        rec = {"ts": now_utc(), "level": level, "event": event, "details": details or {}}
         with LOG_FILE.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
     except OSError:
         pass
-
-
-def atomic_write_json(path, obj):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
 
 
 def read_conf():
@@ -103,6 +150,7 @@ def read_conf():
         "channel": "stable",
         "manifest_base_url": "https://nord-labs.github.io/nord-deck-os/updates",
         "repo_base_url": "https://nord-labs.github.io/nord-deck-os/repo",
+        "allowed_url_prefixes": "https://nord-labs.github.io/nord-deck-os/,https://github.com/NORD-LABS/nord-deck-os/,https://deck.iso-nord.ca/",
         "min_root_free_mib": "4096",
         "min_boot_free_mib": "64",
         "min_battery_pct": "25",
@@ -122,7 +170,7 @@ def read_conf():
 
 def write_conf(cfg):
     CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# NØRD Update configuration (Project Sentinel)"]
+    lines = ["# NØRD Update 2.0 configuration (Project Aegis)"]
     for k, v in cfg.items():
         lines.append(f"{k}={v}")
     tmp = CONF_PATH.with_suffix(".tmp")
@@ -134,7 +182,7 @@ def write_channel_pacman_conf(channel, repo_base_url):
     CHANNEL_CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
     base = repo_base_url.rstrip("/")
     content = (
-        f"# Managed by nord-updated — active NØRD DECK OS release channel repository\n"
+        f"# Managed by nord-updated 2.0 — active NØRD DECK OS release channel repository\n"
         f"# Channel: {channel}\n"
         f"[nord-{channel}]\n"
         f"SigLevel = Required DatabaseRequired\n"
@@ -146,7 +194,7 @@ def write_channel_pacman_conf(channel, repo_base_url):
 
 
 def read_os_meta():
-    meta = {"version": "0.2.0", "codename": "Aurora", "channel": "stable"}
+    meta = {"version": "0.2.0", "codename": "Aurora", "channel": "stable", "arch": "x86_64"}
     if OS_RELEASE_JSON.is_file():
         try:
             meta.update(json.loads(OS_RELEASE_JSON.read_text(encoding="utf-8")))
@@ -155,17 +203,35 @@ def read_os_meta():
     return meta
 
 
+def read_last_release_seq():
+    if SEQ_FILE.is_file():
+        raw = SEQ_FILE.read_text(encoding="utf-8").strip()
+        if raw.isdigit():
+            return int(raw)
+    return 0
+
+
+def write_last_release_seq(seq):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SEQ_FILE.with_suffix(".tmp")
+    tmp.write_text(f"{int(seq)}\n", encoding="utf-8")
+    tmp.replace(SEQ_FILE)
+
+
 def load_state():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     cfg = read_conf()
+    meta = read_os_meta()
     default = {
-        "status": "idle",
+        "status": "IDLE",
         "progress_pct": 0,
         "bytes_transferred": 0,
         "download_size_bytes": 0,
         "download_speed_kbps": 0.0,
-        "current_version": read_os_meta().get("version", "0.2.0"),
+        "current_version": meta.get("version", "0.2.0"),
         "available_version": None,
+        "release_id": None,
+        "release_seq": read_last_release_seq(),
         "pending_packages": 0,
         "package_list": [],
         "changelog": [],
@@ -174,6 +240,7 @@ def load_state():
         "manifest_verified": False,
         "reboot_required": False,
         "interrupted_transaction": False,
+        "health_check_passed": None,
         "last_check_utc": None,
         "last_error": None,
         "secure_boot_status": "unchecked",
@@ -184,18 +251,21 @@ def load_state():
         except Exception:
             pass
     default["channel"] = cfg.get("channel", "stable")
-    default["current_version"] = read_os_meta().get("version", default["current_version"])
+    default["current_version"] = meta.get("version", default["current_version"])
     return default
 
 
 def save_state(state):
-    atomic_write_json(STATE_FILE, state)
+    durable_write_json(STATE_FILE, state)
 
 
-def append_history(entry):
-    hist = get_history()
-    hist.insert(0, entry)
-    atomic_write_json(HISTORY_FILE, hist[:100])
+def set_state(status, **kwargs):
+    assert status in STATES, f"Invalid state: {status}"
+    st = load_state()
+    st["status"] = status
+    st.update(kwargs)
+    save_state(st)
+    return st
 
 
 def get_history():
@@ -207,13 +277,25 @@ def get_history():
     return []
 
 
-def write_tx_journal(phase, details=None):
-    atomic_write_json(TX_JOURNAL_FILE, {
-        "phase": phase,
-        "updated_utc": now_utc(),
-        "pid": os.getpid(),
-        "details": details or {},
-    })
+def append_history(entry):
+    hist = get_history()
+    hist.insert(0, entry)
+    durable_write_json(HISTORY_FILE, hist[:100])
+
+
+def read_tx_journal():
+    if TX_JOURNAL_FILE.is_file():
+        try:
+            return json.loads(TX_JOURNAL_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
+
+
+def write_tx_journal(journal):
+    journal["updated_utc"] = now_utc()
+    journal["pid"] = os.getpid()
+    durable_write_json(TX_JOURNAL_FILE, journal)
 
 
 def clear_tx_journal():
@@ -224,20 +306,19 @@ def clear_tx_journal():
 
 
 def check_interrupted_on_startup():
-    if not TX_JOURNAL_FILE.is_file():
+    tx = read_tx_journal()
+    if not tx:
         return
-    try:
-        tx = json.loads(TX_JOURNAL_FILE.read_text(encoding="utf-8"))
-        phase = tx.get("phase", "")
-        if phase in ("snapshotting", "applying", "rolling_back", "verifying"):
-            st = load_state()
-            st["status"] = "interrupted_recovery_needed"
-            st["interrupted_transaction"] = True
-            st["last_error"] = f"Interrupted during phase '{phase}' (run 'nord-update recover')"
-            save_state(st)
-            log_event("error", "interrupted_transaction_detected", tx)
-    except Exception:
-        pass
+    phase = tx.get("phase", "")
+    if phase in ("SNAPSHOTTING", "APPLYING", "VERIFYING_SYSTEM", "ROLLING_BACK", "ROLLBACK_REQUIRED"):
+        set_state(
+            "RECOVERY_REQUIRED",
+            interrupted_transaction=True,
+            last_error=f"Unresolved transaction {tx.get('tx_id')} interrupted at {phase} (run 'nord-update recover')",
+        )
+        log_event("error", "interrupted_transaction_detected", tx)
+    elif phase == "REBOOT_REQUIRED":
+        set_state("BOOT_PENDING", reboot_required=False)
 
 
 def run_cmd(args, check=False):
@@ -245,7 +326,6 @@ def run_cmd(args, check=False):
 
 
 class TransactionLock:
-    """Global non-blocking flock preventing concurrent update/rollback transactions."""
     def __init__(self):
         self.fd = None
 
@@ -257,7 +337,7 @@ class TransactionLock:
         except BlockingIOError:
             os.close(self.fd)
             self.fd = None
-            raise RuntimeError("TransactionAlreadyInProgress: another NØRD Update operation is active")
+            raise RuntimeError("TransactionAlreadyInProgress: another NØRD Update transaction holds the lock")
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -267,6 +347,14 @@ class TransactionLock:
             finally:
                 os.close(self.fd)
                 self.fd = None
+
+
+def check_pacman_lock():
+    if PACMAN_DB_LOCK.exists():
+        # Check if pacman is actually running
+        alive = run_cmd(["pgrep", "-x", "pacman"]).returncode == 0
+        return {"locked": True, "pacman_alive": alive, "path": str(PACMAN_DB_LOCK)}
+    return {"locked": False, "pacman_alive": False, "path": str(PACMAN_DB_LOCK)}
 
 
 def check_preflight(force_battery=False):
@@ -287,7 +375,11 @@ def check_preflight(force_battery=False):
         if boot_free_mib < min_boot:
             issues.append(f"Insufficient /boot ESP space: {boot_free_mib} MiB free (need >= {min_boot} MiB)")
     else:
-        issues.append(f"Boot/ESP directory missing: {BOOT_DIR}")
+        issues.append(f"ESP/boot directory missing: {BOOT_DIR}")
+
+    pac_lck = check_pacman_lock()
+    if pac_lck["locked"]:
+        issues.append(f"Pacman database lock present at {pac_lck['path']} (alive={pac_lck['pacman_alive']})")
 
     bat_pct = None
     bat_status = "Unknown"
@@ -311,118 +403,234 @@ def check_preflight(force_battery=False):
         "boot_free_mib": boot_free_mib,
         "battery_pct": bat_pct,
         "battery_status": bat_status,
+        "pacman_lock": pac_lck,
     }
 
 
 def validate_btrfs_topology():
-    """Verify real Btrfs root & mount topology before mutating."""
-    if os.environ.get("NORD_UPDATE_SANDBOX_FS") == "1":
+    if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
         return {"ok": True, "fstype": "btrfs-sandbox", "root_source": "sandbox"}
-
     fstype = run_cmd(["findmnt", "-n", "-o", "FSTYPE", str(ROOT_DIR)]).stdout.strip()
     source = run_cmd(["findmnt", "-n", "-o", "SOURCE", str(ROOT_DIR)]).stdout.strip()
     if fstype != "btrfs":
-        raise RuntimeError(f"Root filesystem is '{fstype or 'unknown'}', expected 'btrfs' for transactional snapshots")
+        raise RuntimeError(f"Root filesystem is '{fstype or 'unknown'}', expected 'btrfs'")
     if not BOOT_DIR.is_dir():
-        raise RuntimeError(f"ESP/boot directory not mounted at {BOOT_DIR}")
+        raise RuntimeError(f"ESP/boot directory missing at {BOOT_DIR}")
     return {"ok": True, "fstype": fstype, "root_source": source}
 
 
+def is_url_allowed(url, cfg):
+    parsed = urllib.parse.urlparse(url)
+    if TEST_SANDBOX and parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
+        return True
+    if parsed.scheme != "https":
+        return False
+    allowed = [p.strip() for p in cfg.get("allowed_url_prefixes", "").split(",") if p.strip()]
+    return any(url.startswith(prefix) for prefix in allowed)
+
+
+def stream_download(url, dest_path=None, timeout=15):
+    """Stream bytes over HTTP/HTTPS in 64 KiB chunks; return (bytes_or_len, elapsed_s, sha256)."""
+    t0 = time.monotonic()
+    h = hashlib.sha256()
+    total = 0
+    buf = bytearray() if dest_path is None else None
+    out_f = open(dest_path, "wb") if dest_path is not None else None
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                h.update(chunk)
+                if out_f is not None:
+                    out_f.write(chunk)
+                else:
+                    buf.extend(chunk)
+    finally:
+        if out_f is not None:
+            out_f.flush()
+            os.fsync(out_f.fileno())
+            out_f.close()
+    elapsed = max(0.001, time.monotonic() - t0)
+    return (bytes(buf) if buf is not None else total), total, elapsed, h.hexdigest()
+
+
+def verify_gpg_detached(payload_bytes, sig_bytes):
+    if not KEYRING_GPG.is_file():
+        return False, f"Trusted keyring missing: {KEYRING_GPG}"
+    with tempfile.TemporaryDirectory(prefix="nord-gpg-") as td:
+        gnupg_dir = pathlib.Path(td) / "gnupg"
+        gnupg_dir.mkdir(mode=0o700)
+        m_p = pathlib.Path(td) / "payload"
+        s_p = pathlib.Path(td) / "payload.sig"
+        m_p.write_bytes(payload_bytes)
+        s_p.write_bytes(sig_bytes)
+        env = dict(os.environ, GNUPGHOME=str(gnupg_dir))
+        imp = subprocess.run(["gpg", "--batch", "--import", str(KEYRING_GPG)], capture_output=True, text=True, env=env)
+        if imp.returncode != 0:
+            return False, f"Keyring import error: {imp.stderr.strip()}"
+        ver = subprocess.run(["gpg", "--batch", "--verify", str(s_p), str(m_p)], capture_output=True, text=True, env=env)
+        if ver.returncode != 0:
+            return False, f"GPG verification failed: {ver.stderr.strip()}"
+    return True, None
+
+
+def validate_manifest_v2(manifest, channel, cfg, allow_downgrade=False):
+    """Strict Release Manifest V2 schema & policy validator (Phase 3)."""
+    if not isinstance(manifest, dict):
+        return "invalid_json", "Manifest root must be a JSON object"
+    if manifest.get("schema_version") != 2:
+        return "unsupported_schema", f"Unsupported schema_version '{manifest.get('schema_version')}' (expected 2)"
+
+    required = (
+        "schema_version", "release_id", "release_seq", "version", "channel",
+        "architecture", "commit", "generated_utc", "expires_utc",
+        "min_compatible_version", "packages", "changelog", "requires_reboot",
+    )
+    missing = [k for k in required if k not in manifest or manifest[k] is None]
+    if missing:
+        return "missing_fields", f"Manifest V2 missing mandatory fields: {', '.join(missing)}"
+
+    if manifest["channel"] != channel:
+        return "channel_mismatch", f"Manifest channel '{manifest['channel']}' != '{channel}'"
+
+    local_arch = read_os_meta().get("arch", "x86_64")
+    if manifest["architecture"] != local_arch:
+        return "arch_mismatch", f"Manifest arch '{manifest['architecture']}' != '{local_arch}'"
+
+    if not HEX40_RE.match(str(manifest["commit"])):
+        return "invalid_commit", f"Invalid 40-char commit SHA: {manifest['commit']}"
+
+    # Mandatory expiry (anti-replay part 1)
+    try:
+        exp_dt = parse_utc(manifest["expires_utc"])
+        gen_dt = parse_utc(manifest["generated_utc"])
+    except ValueError as e:
+        return "invalid_timestamp", f"Invalid UTC timestamp: {e}"
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    if now_dt > exp_dt:
+        return "expired", f"Manifest expired at {manifest['expires_utc']}"
+    if exp_dt <= gen_dt:
+        return "invalid_expiry", "expires_utc must be after generated_utc"
+
+    # Monotonic release_seq (anti-replay part 2)
+    seq = manifest["release_seq"]
+    if not isinstance(seq, int) or seq < 1:
+        return "invalid_release_seq", f"release_seq must be positive int, got {seq}"
+    last_seq = read_last_release_seq()
+    if not allow_downgrade and seq < last_seq:
+        return "replay_blocked", f"Manifest release_seq {seq} < last installed {last_seq} (replay blocked)"
+
+    # Arch vercmp version compatibility & anti-downgrade
+    cur_ver = read_os_meta().get("version", "0.2.0")
+    new_ver = str(manifest["version"])
+    min_compat = str(manifest["min_compatible_version"])
+    if arch_vercmp(cur_ver, min_compat) < 0:
+        return "incompatible_version", f"Current OS {cur_ver} < min_compatible_version {min_compat}"
+    if not allow_downgrade and arch_vercmp(new_ver, cur_ver) < 0:
+        return "downgrade_blocked", f"Manifest version {new_ver} < current OS {cur_ver}"
+
+    # Strict package list validation (NO empty repo for normal release, NO skipped incomplete entries!)
+    pkgs = manifest["packages"]
+    if not isinstance(pkgs, list) or len(pkgs) == 0:
+        return "empty_repository", "Normal release manifest cannot have an empty packages list"
+
+    for i, pkg in enumerate(pkgs):
+        if not isinstance(pkg, dict):
+            return "invalid_package_entry", f"Package entry #{i} is not an object"
+        for field in ("name", "version", "sha256", "size_bytes", "url"):
+            if field not in pkg or pkg[field] in (None, ""):
+                return "incomplete_package_entry", f"Package entry #{i} missing mandatory field '{field}'"
+        if not HEX64_RE.match(str(pkg["sha256"])):
+            return "invalid_package_hash", f"Package {pkg['name']} has invalid SHA-256"
+        if not isinstance(pkg["size_bytes"], int) or pkg["size_bytes"] <= 0:
+            return "invalid_package_size", f"Package {pkg['name']} has invalid size_bytes"
+        if not is_url_allowed(str(pkg["url"]), cfg):
+            return "disallowed_url", f"Package {pkg['name']} URL not allowed: {pkg['url']}"
+
+    return "ok", None
+
+
 def fetch_and_verify_manifest(channel, allow_downgrade=False):
-    """Fetch manifest.json + manifest.json.asc and enforce cryptographic verification."""
     cfg = read_conf()
     base = cfg.get("manifest_base_url", "").rstrip("/")
     url = f"{base}/{channel}/manifest.json"
     sig_url = f"{url}.asc"
 
-    t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            raw = resp.read()
+        raw, total_b, elapsed, _ = stream_download(url, timeout=10)
     except Exception as e:
         return None, "unreachable", f"Failed to fetch manifest from {url}: {e}", 0, 0.0
 
-    elapsed = max(0.001, time.monotonic() - t0)
-    speed_kbps = round((len(raw) / 1024.0) / elapsed, 2)
+    speed_kbps = round((total_b / 1024.0) / elapsed, 2)
 
+    # 1. Verify GPG detached signature FIRST before trusting any field
+    try:
+        sig_raw, sig_b, _, _ = stream_download(sig_url, timeout=10)
+    except Exception as e:
+        return None, "missing_signature", f"Detached signature missing at {sig_url}: {e}", total_b, speed_kbps
+
+    gpg_ok, gpg_err = verify_gpg_detached(raw, sig_raw)
+    if not gpg_ok:
+        return None, "invalid_signature", gpg_err, total_b + sig_b, speed_kbps
+
+    # 2. Parse & validate Manifest V2 schema & policy
     try:
         manifest = json.loads(raw.decode("utf-8"))
     except Exception as e:
-        return None, "invalid_json", f"Corrupt manifest JSON: {e}", len(raw), speed_kbps
+        return None, "invalid_json", f"Corrupt manifest JSON: {e}", total_b + sig_b, speed_kbps
 
-    # Mandatory channel match
-    if manifest.get("channel") != channel:
-        return manifest, "channel_mismatch", f"Manifest channel '{manifest.get('channel')}' != requested '{channel}'", len(raw), speed_kbps
+    code, verr = validate_manifest_v2(manifest, channel, cfg, allow_downgrade=allow_downgrade)
+    if code != "ok":
+        return manifest, code, verr, total_b + sig_b, speed_kbps
 
-    # Anti-replay expiry check
-    expires = manifest.get("expires_utc")
-    if expires:
-        try:
-            exp_dt = parse_utc(expires)
-            if datetime.datetime.now(datetime.timezone.utc) > exp_dt:
-                return manifest, "expired", f"Manifest expired at {expires}", len(raw), speed_kbps
-        except ValueError:
-            return manifest, "invalid_expiry", f"Invalid expires_utc format: {expires}", len(raw), speed_kbps
-
-    # Anti-downgrade check
-    cur_ver = read_os_meta().get("version", "0.0.0")
-    new_ver = manifest.get("version", "0.0.0")
-    if not allow_downgrade and parse_semver(new_ver) < parse_semver(cur_ver):
-        return manifest, "downgrade_blocked", f"Manifest version {new_ver} is older than current {cur_ver}", len(raw), speed_kbps
-
-    # Mandatory GPG signature verification
-    if not KEYRING_GPG.is_file():
-        return manifest, "missing_keyring", f"Trusted keyring missing: {KEYRING_GPG}", len(raw), speed_kbps
-
-    try:
-        with urllib.request.urlopen(sig_url, timeout=10) as sresp:
-            sig_raw = sresp.read()
-    except Exception as e:
-        return manifest, "missing_signature", f"Detached signature missing at {sig_url}: {e}", len(raw), speed_kbps
-
-    with tempfile.TemporaryDirectory(prefix="nord-gpg-") as td:
-        gnupg_dir = pathlib.Path(td) / "gnupg"
-        gnupg_dir.mkdir(mode=0o700)
-        m_p = pathlib.Path(td) / "manifest.json"
-        s_p = pathlib.Path(td) / "manifest.json.asc"
-        m_p.write_bytes(raw)
-        s_p.write_bytes(sig_raw)
-        env = dict(os.environ, GNUPGHOME=str(gnupg_dir))
-        imp = subprocess.run(["gpg", "--batch", "--import", str(KEYRING_GPG)], capture_output=True, text=True, env=env)
-        if imp.returncode != 0:
-            return manifest, "keyring_error", f"Failed to import keyring: {imp.stderr.strip()}", len(raw), speed_kbps
-        ver = subprocess.run(["gpg", "--batch", "--verify", str(s_p), str(m_p)], capture_output=True, text=True, env=env)
-        if ver.returncode != 0:
-            return manifest, "invalid_signature", f"GPG signature verification FAILED: {ver.stderr.strip()}", len(raw), speed_kbps
-
-    return manifest, "verified", None, len(raw), speed_kbps
+    return manifest, "verified", None, total_b + sig_b, speed_kbps
 
 
-def verify_manifest_packages(manifest):
-    """Verify SHA-256 of any packages listed in manifest if present locally or via URL."""
-    pkgs = manifest.get("packages", [])
-    verified = []
-    for pkg in pkgs:
-        if not isinstance(pkg, dict):
-            continue
-        name = pkg.get("name", "unknown")
-        expected_sha = pkg.get("sha256", "")
-        url = pkg.get("url", "")
-        if not expected_sha or not url:
-            continue
-        with urllib.request.urlopen(url, timeout=15) as resp:
-            data = resp.read()
-        actual_sha = hashlib.sha256(data).hexdigest()
-        if actual_sha != expected_sha:
-            raise RuntimeError(f"Package SHA-256 mismatch for {name}: expected {expected_sha}, got {actual_sha}")
-        verified.append({"name": name, "bytes": len(data), "sha256": actual_sha})
-    return verified
+def download_and_verify_packages(manifest, tx_id):
+    """Coupled download + SHA-256 + size verification into dedicated staging directory."""
+    tx_stage = STAGING_DIR / tx_id
+    if tx_stage.exists():
+        shutil.rmtree(tx_stage)
+    tx_stage.mkdir(parents=True, exist_ok=True)
+
+    verified_paths = []
+    total_bytes = 0
+    t_start = time.monotonic()
+
+    for pkg in manifest["packages"]:
+        safe_name = pathlib.Path(pkg["name"]).name
+        if not safe_name.endswith(".pkg.tar.zst") and not safe_name.endswith(".pkg.tar.xz"):
+            raise RuntimeError(f"Refusing non-package filename: {safe_name}")
+        dest = tx_stage / safe_name
+        _, nbytes, _, actual_sha = stream_download(pkg["url"], dest_path=dest, timeout=30)
+        if nbytes != pkg["size_bytes"]:
+            raise RuntimeError(f"Size mismatch for {safe_name}: expected {pkg['size_bytes']}, got {nbytes}")
+        if actual_sha.lower() != pkg["sha256"].lower():
+            raise RuntimeError(f"SHA-256 mismatch for {safe_name}: expected {pkg['sha256']}, got {actual_sha}")
+
+        # Verify detached package .sig if provided in manifest
+        if pkg.get("sig_url"):
+            sig_bytes, _, _, _ = stream_download(pkg["sig_url"], timeout=15)
+            ok, gerr = verify_gpg_detached(dest.read_bytes(), sig_bytes)
+            if not ok:
+                raise RuntimeError(f"Package GPG signature failed for {safe_name}: {gerr}")
+            (tx_stage / (safe_name + ".sig")).write_bytes(sig_bytes)
+
+        total_bytes += nbytes
+        verified_paths.append(str(dest))
+
+    elapsed = max(0.001, time.monotonic() - t_start)
+    speed_kbps = round((total_bytes / 1024.0) / elapsed, 2)
+    return verified_paths, total_bytes, speed_kbps
 
 
 def is_secure_boot_enabled():
-    mock = os.environ.get("NORD_UPDATE_MOCK_SB")
+    mock = _env_sandbox("NORD_UPDATE_MOCK_SB")
     if mock is not None:
-        return mock in ("enabled_ok", "enabled_unsigned")
+        return mock in ("enabled_ok", "enabled_unsigned", "enabled_pre_broken")
     sb_path = pathlib.Path("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
     if sb_path.exists():
         try:
@@ -433,17 +641,18 @@ def is_secure_boot_enabled():
     return False
 
 
-def verify_secure_boot():
-    mock = os.environ.get("NORD_UPDATE_MOCK_SB")
+def verify_secure_boot(phase="post"):
+    mock = _env_sandbox("NORD_UPDATE_MOCK_SB")
     if mock is not None:
         if mock == "enabled_ok":
             return {"enabled": True, "ok": True, "status": "verified"}
+        if mock == "enabled_pre_broken":
+            return {"enabled": True, "ok": False, "status": "unsigned_efi_preexisting"}
         if mock == "enabled_unsigned":
-            return {"enabled": True, "ok": False, "status": "unsigned_efi_detected"}
+            return {"enabled": True, "ok": (phase == "pre"), "status": "verified" if phase == "pre" else "unsigned_efi_detected"}
         return {"enabled": False, "ok": True, "status": "disabled"}
 
-    sb_on = is_secure_boot_enabled()
-    if not sb_on:
+    if not is_secure_boot_enabled():
         return {"enabled": False, "ok": True, "status": "disabled"}
 
     if pathlib.Path("/usr/local/bin/nord-eac-verify-signatures").is_file():
@@ -455,19 +664,7 @@ def verify_secure_boot():
     return {"enabled": True, "ok": False, "status": "verifier_missing"}
 
 
-def cache_size_bytes():
-    total = 0
-    if PACMAN_CACHE_DIR.is_dir():
-        for p in PACMAN_CACHE_DIR.glob("*.pkg.tar.*"):
-            try:
-                total += p.stat().st_size
-            except OSError:
-                pass
-    return total
-
-
 def verify_esp_archive(archive_path):
-    """Verify both SHA-256 checksum and tar archive integrity of an ESP backup."""
     archive = pathlib.Path(archive_path)
     sha_file = pathlib.Path(str(archive) + ".sha256")
     if not archive.is_file():
@@ -484,6 +681,22 @@ def verify_esp_archive(archive_path):
     return actual
 
 
+def enforce_snapshot_retention():
+    max_keep = int(read_conf().get("max_snapshots", "5"))
+    if max_keep < 1 or not SNAP_DIR.is_dir():
+        return
+    snaps = sorted(SNAP_DIR.glob("nord-pre-update-*"), reverse=True)
+    for old in snaps[max_keep:]:
+        esp_file = ESP_BACKUP_DIR / f"esp-{old.name.replace('nord-', '')}.tar.zst"
+        esp_sha = pathlib.Path(str(esp_file) + ".sha256")
+        if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            run_cmd(["btrfs", "subvolume", "delete", str(old)])
+        esp_file.unlink(missing_ok=True)
+        esp_sha.unlink(missing_ok=True)
+
+
 def create_snapshot_and_esp_backup(tag):
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -491,7 +704,6 @@ def create_snapshot_and_esp_backup(tag):
     esp_archive = ESP_BACKUP_DIR / f"esp-pre-update-{tag}.tar.zst"
     esp_sha = pathlib.Path(str(esp_archive) + ".sha256")
 
-    # 1. Mandatory ESP backup FIRST + integrity verification
     res_tar = run_cmd(["tar", "--zstd", "-cf", str(esp_archive), "-C", str(BOOT_DIR), "."])
     if res_tar.returncode != 0:
         raise RuntimeError(f"Mandatory ESP backup failed: {res_tar.stderr.strip()}")
@@ -499,8 +711,7 @@ def create_snapshot_and_esp_backup(tag):
     esp_sha.write_text(f"{digest}  {esp_archive.name}\n", encoding="utf-8")
     verify_esp_archive(esp_archive)
 
-    # 2. Pre-update Btrfs snapshot (or sandbox copy in isolated non-root Red Team tests)
-    if os.environ.get("NORD_UPDATE_SANDBOX_FS") == "1":
+    if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
         snap_path.mkdir(parents=True, exist_ok=True)
         (snap_path / "snapshot.meta").write_text(json.dumps({"tag": tag, "ts": now_utc()}), encoding="utf-8")
     else:
@@ -534,340 +745,400 @@ def list_snapshots():
     return snaps
 
 
-def enforce_snapshot_retention():
-    max_keep = int(read_conf().get("max_snapshots", "5"))
-    if max_keep < 1 or not SNAP_DIR.is_dir():
-        return
-    snaps = sorted(SNAP_DIR.glob("nord-pre-update-*"), reverse=True)
-    for old in snaps[max_keep:]:
-        esp_file = ESP_BACKUP_DIR / f"esp-{old.name.replace('nord-', '')}.tar.zst"
-        esp_sha = pathlib.Path(str(esp_file) + ".sha256")
-        if os.environ.get("NORD_UPDATE_SANDBOX_FS") == "1":
-            shutil.rmtree(old, ignore_errors=True)
-        else:
-            run_cmd(["btrfs", "subvolume", "delete", str(old)])
-        esp_file.unlink(missing_ok=True)
-        esp_sha.unlink(missing_ok=True)
+def _execute_rollback_unlocked(target, tx_journal=None):
+    """Internal rollback executor (caller must hold TransactionLock)."""
+    esp_file = target.get("esp_backup")
+    if not esp_file:
+        raise RuntimeError(f"Refusing rollback: mandatory ESP backup missing for '{target['id']}'")
+    esp_sha = verify_esp_archive(esp_file)
+    validate_btrfs_topology()
+
+    j = tx_journal or {
+        "tx_id": str(uuid.uuid4())[:12],
+        "source_version": read_os_meta().get("version"),
+        "target_version": "rollback",
+        "channel": read_conf().get("channel", "stable"),
+        "snapshot": target["id"],
+        "esp_backup": esp_file,
+        "esp_sha256": esp_sha,
+    }
+    j["phase"] = "ROLLING_BACK"
+    j["last_verified_step"] = "esp_backup_verified"
+    write_tx_journal(j)
+    set_state("ROLLING_BACK", last_error=None)
+
+    if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
+        run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
+    else:
+        root_dev = run_cmd(["findmnt", "-n", "-o", "SOURCE", str(ROOT_DIR)]).stdout.strip().split("[")[0]
+        with tempfile.TemporaryDirectory(prefix="nord-rb-") as td:
+            run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
+            try:
+                ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                top = pathlib.Path(td)
+                snap_in_top = top / "@snapshots" / target["id"]
+                if not snap_in_top.is_dir():
+                    raise RuntimeError(f"Snapshot missing in @snapshots: {snap_in_top}")
+                broken = top / f"@broken-{ts}"
+                (top / "@").rename(broken)
+                res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
+                if res.returncode != 0:
+                    broken.rename(top / "@")
+                    raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
+            finally:
+                run_cmd(["umount", td])
+        run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
+
+    sb_after = verify_secure_boot(phase="post")
+    if sb_after["enabled"] and not sb_after["ok"]:
+        set_state("RECOVERY_REQUIRED", secure_boot_status=sb_after["status"], last_error="Secure Boot check failed after rollback")
+        raise RuntimeError(f"Secure Boot verification failed after rollback ({sb_after['status']})")
+
+    clear_tx_journal()
+    set_state(
+        "REBOOT_REQUIRED",
+        reboot_required=True,
+        interrupted_transaction=False,
+        secure_boot_status=sb_after["status"],
+        last_error=None,
+    )
+    append_history({
+        "timestamp_utc": now_utc(),
+        "action": "rollback",
+        "status": "success",
+        "snapshot": target["id"],
+        "esp_restored": True,
+        "secure_boot": sb_after["status"],
+    })
+    return {"snapshot_id": target["id"], "esp_restored": True, "preserves_home": True, "secure_boot": sb_after["status"]}
 
 
 def op_check(allow_downgrade=False):
-    state = load_state()
-    state["status"] = "checking"
-    state["last_error"] = None
-    save_state(state)
-
+    set_state("CHECKING", last_error=None)
     channel = read_conf().get("channel", "stable")
+    set_state("VERIFYING_MANIFEST")
     manifest, sig_status, err, raw_bytes, speed_kbps = fetch_and_verify_manifest(channel, allow_downgrade=allow_downgrade)
 
-    pkgs = []
-    if os.environ.get("NORD_UPDATE_MOCK_PACMAN") is None:
-        if shutil.which("checkupdates"):
-            res = run_cmd(["checkupdates"])
-            if res.returncode == 0:
-                pkgs = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-        elif shutil.which("pacman"):
-            res = run_cmd(["pacman", "-Qu"])
-            if res.returncode == 0:
-                pkgs = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    pkg_names = [p.get("name", "") for p in (manifest.get("packages", []) if manifest else []) if isinstance(p, dict)]
+    total_size = sum(int(p.get("size_bytes", 0)) for p in (manifest.get("packages", []) if manifest else []) if isinstance(p, dict))
 
-    state["status"] = "idle"
-    state["channel"] = channel
-    state["last_check_utc"] = now_utc()
-    state["pending_packages"] = len(pkgs)
-    state["package_list"] = pkgs[:100]
-    state["signature_status"] = sig_status
-    state["manifest_verified"] = (sig_status == "verified")
-    state["bytes_transferred"] = raw_bytes
-    state["download_speed_kbps"] = speed_kbps
-    state["last_error"] = err
-    if manifest:
-        state["available_version"] = manifest.get("version")
-        state["changelog"] = manifest.get("changelog", [])
-    save_state(state)
-    log_event("info", "check_completed", {"channel": channel, "sig_status": sig_status, "pending": len(pkgs)})
-    return state
+    st = set_state(
+        "IDLE",
+        channel=channel,
+        last_check_utc=now_utc(),
+        pending_packages=len(pkg_names),
+        package_list=pkg_names[:100],
+        download_size_bytes=total_size,
+        bytes_transferred=raw_bytes,
+        download_speed_kbps=speed_kbps,
+        signature_status=sig_status,
+        manifest_verified=(sig_status == "verified"),
+        last_error=err,
+        available_version=manifest.get("version") if manifest else None,
+        release_id=manifest.get("release_id") if manifest else None,
+        changelog=manifest.get("changelog", []) if manifest else [],
+    )
+    log_event("info", "check_completed", {"channel": channel, "sig_status": sig_status, "packages": len(pkg_names)})
+    return st
 
 
 def op_download():
     with TransactionLock():
-        state = load_state()
-        state["status"] = "downloading"
-        state["progress_pct"] = 5
-        state["last_error"] = None
-        save_state(state)
-
         channel = read_conf().get("channel", "stable")
+        set_state("VERIFYING_MANIFEST", progress_pct=5, last_error=None)
         manifest, sig_status, err, raw_bytes, _ = fetch_and_verify_manifest(channel)
-        if sig_status != "verified":
-            state["status"] = "error"
-            state["signature_status"] = sig_status
-            state["manifest_verified"] = False
-            state["last_error"] = f"Refusing download: {err or sig_status}"
-            save_state(state)
-            raise RuntimeError(state["last_error"])
+        if sig_status != "verified" or manifest is None:
+            set_state("FAILED", signature_status=sig_status, manifest_verified=False, last_error=f"Refusing download ({sig_status}): {err}")
+            raise RuntimeError(f"Refusing download ({sig_status}): {err}")
 
-        before_bytes = cache_size_bytes()
-        t0 = time.monotonic()
+        set_state("DOWNLOADING", progress_pct=25)
+        tx_id = "dl-" + str(uuid.uuid4())[:8]
+        paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
+        shutil.rmtree(STAGING_DIR / tx_id, ignore_errors=True)
 
-        verified_pkgs = verify_manifest_packages(manifest)
-        pkg_bytes = sum(p["bytes"] for p in verified_pkgs)
-
-        if os.environ.get("NORD_UPDATE_MOCK_PACMAN") is None:
-            res = run_cmd(["pacman", "-Syuw", "--noconfirm"])
-            if res.returncode != 0:
-                state["status"] = "error"
-                state["last_error"] = res.stderr.strip() or res.stdout.strip()
-                save_state(state)
-                raise RuntimeError(state["last_error"])
-
-        elapsed = max(0.001, time.monotonic() - t0)
-        after_bytes = cache_size_bytes()
-        delta_bytes = max(0, after_bytes - before_bytes) + raw_bytes + pkg_bytes
-        speed_kbps = round((delta_bytes / 1024.0) / elapsed, 2)
-
-        state["status"] = "idle"
-        state["progress_pct"] = 100
-        state["bytes_transferred"] = delta_bytes
-        state["download_size_bytes"] = delta_bytes
-        state["download_speed_kbps"] = speed_kbps
-        state["signature_status"] = "verified"
-        state["manifest_verified"] = True
-        save_state(state)
-        log_event("info", "download_completed", {"bytes": delta_bytes, "speed_kbps": speed_kbps})
-        return state
+        st = set_state(
+            "IDLE",
+            progress_pct=0,
+            bytes_transferred=raw_bytes + pkg_bytes,
+            download_size_bytes=pkg_bytes,
+            download_speed_kbps=speed_kbps,
+            signature_status="verified",
+            manifest_verified=True,
+            pending_packages=len(paths),
+        )
+        log_event("info", "download_verified", {"bytes": raw_bytes + pkg_bytes, "speed_kbps": speed_kbps})
+        return st
 
 
 def op_apply(force_battery=False, allow_downgrade=False):
     with TransactionLock():
-        state = load_state()
-        if state.get("interrupted_transaction"):
-            raise RuntimeError("Interrupted transaction pending; run 'nord-update recover' first")
+        cur_state = load_state()
+        if cur_state.get("interrupted_transaction") or cur_state.get("status") in ("RECOVERY_REQUIRED", "ROLLBACK_REQUIRED"):
+            raise RuntimeError(f"Cannot apply while state is {cur_state.get('status')}; run 'nord-update recover' first")
 
-        # 1. Pre-flight disk/boot/battery + Btrfs topology
+        tx_id = str(uuid.uuid4())[:12]
+        channel = read_conf().get("channel", "stable")
+        src_ver = read_os_meta().get("version", "0.2.0")
+
+        # 1. VERIFYING_MANIFEST (Manifest V2 + GPG + anti-replay + anti-downgrade)
+        set_state("VERIFYING_MANIFEST", progress_pct=5, last_error=None)
+        manifest, sig_status, err, raw_bytes, _ = fetch_and_verify_manifest(channel, allow_downgrade=allow_downgrade)
+        if sig_status != "verified" or manifest is None:
+            set_state("FAILED", signature_status=sig_status, manifest_verified=False, last_error=f"Manifest V2 rejected ({sig_status}): {err}")
+            log_event("error", "apply_rejected_manifest", {"sig_status": sig_status, "error": err})
+            raise RuntimeError(f"Manifest V2 rejected ({sig_status}): {err}")
+
+        # 2. PREFLIGHT (disk, boot, battery, Pacman lock, Btrfs topology, Secure Boot PRE-CHECK)
+        set_state("PREFLIGHT", progress_pct=15)
         pre = check_preflight(force_battery=force_battery)
         if not pre["ok"]:
-            state["status"] = "error"
-            state["last_error"] = "; ".join(pre["issues"])
-            save_state(state)
-            raise RuntimeError(state["last_error"])
-
+            set_state("FAILED", last_error="; ".join(pre["issues"]))
+            raise RuntimeError("; ".join(pre["issues"]))
         topo = validate_btrfs_topology()
 
-        # 2. MANDATORY cryptographic manifest & package verification BEFORE mutation
-        channel = read_conf().get("channel", "stable")
-        manifest, sig_status, err, raw_bytes, speed_kbps = fetch_and_verify_manifest(channel, allow_downgrade=allow_downgrade)
-        if sig_status != "verified" or manifest is None:
-            state["status"] = "error"
-            state["signature_status"] = sig_status
-            state["manifest_verified"] = False
-            state["last_error"] = f"Cryptographic manifest verification failed ({sig_status}): {err}"
-            save_state(state)
-            log_event("error", "apply_rejected_signature", {"sig_status": sig_status, "error": err})
-            raise RuntimeError(state["last_error"])
+        sb_before = verify_secure_boot(phase="pre")
+        if sb_before["enabled"] and not sb_before["ok"]:
+            msg = f"PREFLIGHT BLOCKED: Secure Boot is enabled but existing EFI/kernel state is unsigned ({sb_before['status']})"
+            set_state("FAILED", secure_boot_status=sb_before["status"], last_error=msg)
+            raise RuntimeError(msg)
 
-        verified_pkgs = verify_manifest_packages(manifest)
+        # 3. DOWNLOADING + VERIFYING_PACKAGES (Coupled staging dir — zero TOCTOU!)
+        set_state("DOWNLOADING", progress_pct=30)
+        verified_paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
+        set_state("VERIFYING_PACKAGES", progress_pct=45, bytes_transferred=raw_bytes + pkg_bytes, download_speed_kbps=speed_kbps)
 
-        # 3. Pre-update Secure Boot check
-        sb_before = verify_secure_boot()
-
-        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        write_tx_journal("snapshotting", {"tag": tag, "channel": channel, "target_version": manifest.get("version")})
-        state["status"] = "snapshotting"
-        state["progress_pct"] = 20
-        state["signature_status"] = "verified"
-        state["manifest_verified"] = True
-        state["last_error"] = None
-        save_state(state)
-
+        # 4. SNAPSHOTTING (Mandatory verified ESP backup + Btrfs snapshot)
+        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tx_id[:4]
+        journal = {
+            "tx_id": tx_id,
+            "source_version": src_ver,
+            "target_version": manifest["version"],
+            "release_seq": manifest["release_seq"],
+            "channel": channel,
+            "packages": [p["name"] for p in manifest["packages"]],
+            "phase": "SNAPSHOTTING",
+            "last_verified_step": "packages_verified",
+        }
+        write_tx_journal(journal)
+        set_state("SNAPSHOTTING", progress_pct=55)
         snap_info = create_snapshot_and_esp_backup(tag)
+        journal["snapshot"] = snap_info["id"]
+        journal["esp_backup"] = snap_info["esp_backup"]
+        journal["esp_sha256"] = snap_info["esp_sha256"]
+        journal["last_verified_step"] = "snapshot_and_esp_verified"
+        journal["phase"] = "APPLYING"
+        write_tx_journal(journal)
 
-        # Optional test hook to simulate crash mid-transaction in Red Team tests
-        if os.environ.get("NORD_UPDATE_SIMULATE_CRASH") == "applying":
-            write_tx_journal("applying", {"tag": tag, "snapshot": snap_info["id"]})
-            raise RuntimeError("Simulated crash during applying phase")
+        if _env_sandbox("NORD_UPDATE_SIMULATE_CRASH") == "APPLYING":
+            raise RuntimeError("Simulated crash during APPLYING phase")
 
-        write_tx_journal("applying", {"tag": tag, "snapshot": snap_info["id"], "esp_backup": snap_info["esp_backup"]})
-        state["status"] = "applying"
-        state["progress_pct"] = 55
-        save_state(state)
-
-        before_bytes = cache_size_bytes()
-        t0 = time.monotonic()
-
-        mock_pac = os.environ.get("NORD_UPDATE_MOCK_PACMAN")
+        # 5. APPLYING — install the EXACT verified staged package files via pacman
+        set_state("APPLYING", progress_pct=70)
+        mock_pac = _env_sandbox("NORD_UPDATE_MOCK_PACMAN")
         if mock_pac == "ok":
-            # Sandbox update: advance os-release.json version cleanly
             meta = read_os_meta()
-            meta["version"] = manifest.get("version", meta["version"])
+            meta["version"] = manifest["version"]
             meta["channel"] = channel
-            atomic_write_json(OS_RELEASE_JSON, meta)
+            durable_write_json(OS_RELEASE_JSON, meta)
         elif mock_pac == "fail":
-            state["status"] = "error"
-            state["last_error"] = "Simulated pacman transaction failure"
-            save_state(state)
-            clear_tx_journal()
-            raise RuntimeError(state["last_error"])
+            journal["error"] = "Simulated pacman failure"
+            write_tx_journal(journal)
+            set_state("ROLLBACK_REQUIRED", interrupted_transaction=True, last_error=journal["error"])
+            raise RuntimeError(journal["error"])
         else:
-            res = run_cmd(["pacman", "-Syu", "--noconfirm"])
+            pac_cmd = ["pacman", "-U", "--noconfirm"]
+            if str(ROOT_DIR) != "/":
+                pac_cmd += ["--root", str(ROOT_DIR)]
+            pac_cmd += verified_paths
+            res = run_cmd(pac_cmd)
             if res.returncode != 0:
-                state["status"] = "error"
-                state["last_error"] = res.stderr.strip() or res.stdout.strip()
-                save_state(state)
-                clear_tx_journal()
+                err_msg = (res.stderr.strip() or res.stdout.strip())[:500]
+                journal["error"] = err_msg
+                write_tx_journal(journal)
+                set_state("ROLLBACK_REQUIRED", interrupted_transaction=True, last_error=f"Pacman transaction failed: {err_msg}")
                 append_history({
                     "timestamp_utc": now_utc(),
+                    "tx_id": tx_id,
                     "action": "apply",
-                    "status": "failed",
-                    "channel": channel,
+                    "status": "failed_rollback_required",
                     "snapshot": snap_info["id"],
-                    "error": state["last_error"][:400],
+                    "error": err_msg,
                 })
-                raise RuntimeError(state["last_error"])
+                raise RuntimeError(f"Pacman transaction failed: {err_msg}")
 
-        elapsed = max(0.001, time.monotonic() - t0)
-        delta_bytes = max(0, cache_size_bytes() - before_bytes) + raw_bytes + sum(p["bytes"] for p in verified_pkgs)
+        # Clean staging dir after install
+        shutil.rmtree(STAGING_DIR / tx_id, ignore_errors=True)
 
-        # 4. Strict post-update Secure Boot verification
-        write_tx_journal("verifying", {"tag": tag, "snapshot": snap_info["id"]})
-        sb_after = verify_secure_boot()
-        state["secure_boot_status"] = sb_after["status"]
-        state["bytes_transferred"] = delta_bytes
-        state["download_speed_kbps"] = round((delta_bytes / 1024.0) / elapsed, 2)
+        # 6. VERIFYING_SYSTEM (Strict Secure Boot post-check)
+        journal["phase"] = "VERIFYING_SYSTEM"
+        journal["last_verified_step"] = "pacman_installed"
+        write_tx_journal(journal)
+        set_state("VERIFYING_SYSTEM", progress_pct=90)
 
+        sb_after = verify_secure_boot(phase="post")
         if sb_after["enabled"] and not sb_after["ok"]:
-            state["status"] = "failed_secure_boot"
-            state["last_error"] = f"Secure Boot verification FAILED after update ({sb_after['status']}). Do NOT reboot until signed or rolled back."
-            save_state(state)
-            clear_tx_journal()
+            msg = f"Secure Boot verification FAILED after update ({sb_after['status']}). Run 'nord-update recover' to roll back."
+            journal["phase"] = "ROLLBACK_REQUIRED"
+            journal["error"] = msg
+            write_tx_journal(journal)
+            set_state("ROLLBACK_REQUIRED", interrupted_transaction=True, secure_boot_status=sb_after["status"], last_error=msg)
             append_history({
                 "timestamp_utc": now_utc(),
+                "tx_id": tx_id,
                 "action": "apply",
-                "status": "failed_secure_boot",
-                "channel": channel,
+                "status": "rollback_required_secure_boot",
                 "snapshot": snap_info["id"],
-                "esp_backup": snap_info["esp_backup"],
                 "secure_boot": sb_after["status"],
             })
-            log_event("error", "apply_failed_secure_boot", sb_after)
-            raise RuntimeError(state["last_error"])
+            raise RuntimeError(msg)
 
-        state["status"] = "reboot_required"
-        state["progress_pct"] = 100
-        state["reboot_required"] = True
-        state["current_version"] = read_os_meta().get("version", state["current_version"])
-        save_state(state)
-        clear_tx_journal()
+        # Persist monotonic release_seq ONLY after verified install
+        write_last_release_seq(manifest["release_seq"])
 
+        journal["phase"] = "REBOOT_REQUIRED"
+        journal["last_verified_step"] = "system_verified"
+        write_tx_journal(journal)
+
+        st = set_state(
+            "REBOOT_REQUIRED",
+            progress_pct=100,
+            reboot_required=True,
+            interrupted_transaction=False,
+            current_version=read_os_meta().get("version", manifest["version"]),
+            release_seq=manifest["release_seq"],
+            secure_boot_status=sb_after["status"],
+            last_error=None,
+        )
         append_history({
             "timestamp_utc": now_utc(),
+            "tx_id": tx_id,
             "action": "apply",
-            "status": "success",
+            "status": "reboot_required",
             "channel": channel,
-            "version": manifest.get("version"),
+            "version": manifest["version"],
+            "release_seq": manifest["release_seq"],
             "snapshot": snap_info["id"],
             "esp_backup": snap_info["esp_backup"],
-            "secure_boot_before": sb_before["status"],
-            "secure_boot_after": sb_after["status"],
-            "bytes_transferred": delta_bytes,
+            "bytes_transferred": raw_bytes + pkg_bytes,
+            "download_speed_kbps": speed_kbps,
         })
-        log_event("info", "apply_succeeded", {"version": manifest.get("version"), "snapshot": snap_info["id"]})
-        return {"state": state, "snapshot": snap_info, "preflight": pre, "topology": topo}
+        return {"state": st, "snapshot": snap_info, "preflight": pre, "topology": topo}
 
 
 def op_rollback(snapshot_id=None):
     with TransactionLock():
+        if snapshot_id is not None and not VALID_SNAP_RE.match(str(snapshot_id)):
+            raise ValueError(f"Invalid snapshot_id format: {snapshot_id}")
         snaps = list_snapshots()
         if not snaps:
             raise RuntimeError("No pre-update Btrfs snapshots found")
-
-        target = None
-        if snapshot_id:
-            for s in snaps:
-                if s["id"] == snapshot_id:
-                    target = s
-                    break
-            if not target:
-                raise RuntimeError(f"Snapshot '{snapshot_id}' not found")
-        else:
-            target = snaps[0]
-
-        # MANDATORY valid ESP backup verification BEFORE mutating anything
-        esp_file = target.get("esp_backup")
-        if not esp_file:
-            raise RuntimeError(f"Refusing rollback: mandatory ESP backup is missing for snapshot '{target['id']}'")
-        verify_esp_archive(esp_file)
-
-        validate_btrfs_topology()
-        write_tx_journal("rolling_back", {"snapshot": target["id"], "esp_backup": esp_file})
-
-        state = load_state()
-        state["status"] = "rolling_back"
-        state["last_error"] = None
-        save_state(state)
-
-        if os.environ.get("NORD_UPDATE_SANDBOX_FS") == "1":
-            # Restore ESP archive into sandbox BOOT_DIR
-            run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
-        else:
-            root_dev = run_cmd(["findmnt", "-n", "-o", "SOURCE", str(ROOT_DIR)]).stdout.strip().split("[")[0]
-            with tempfile.TemporaryDirectory(prefix="nord-rb-") as td:
-                run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
-                try:
-                    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                    top = pathlib.Path(td)
-                    snap_in_top = top / "@snapshots" / target["id"]
-                    if not snap_in_top.is_dir():
-                        raise RuntimeError(f"Snapshot missing in top-level @snapshots: {snap_in_top}")
-                    broken = top / f"@broken-{ts}"
-                    (top / "@").rename(broken)
-                    res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
-                    if res.returncode != 0:
-                        broken.rename(top / "@")
-                        raise RuntimeError(f"Rollback snapshot creation failed: {res.stderr.strip()}")
-                finally:
-                    run_cmd(["umount", td])
-            run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
-
-        sb_after = verify_secure_boot()
-        if sb_after["enabled"] and not sb_after["ok"]:
-            state["status"] = "failed_secure_boot"
-            state["last_error"] = f"Secure Boot verification failed after rollback ({sb_after['status']})"
-            save_state(state)
-            clear_tx_journal()
-            raise RuntimeError(state["last_error"])
-
-        state["status"] = "reboot_required"
-        state["reboot_required"] = True
-        state["interrupted_transaction"] = False
-        state["secure_boot_status"] = sb_after["status"]
-        save_state(state)
-        clear_tx_journal()
-
-        append_history({
-            "timestamp_utc": now_utc(),
-            "action": "rollback",
-            "status": "success",
-            "snapshot": target["id"],
-            "esp_restored": True,
-            "secure_boot": sb_after["status"],
-        })
-        log_event("info", "rollback_succeeded", {"snapshot": target["id"]})
-        return {"snapshot_id": target["id"], "esp_restored": True, "preserves_home": True, "secure_boot": sb_after["status"]}
+        target = next((s for s in snaps if s["id"] == snapshot_id), None) if snapshot_id else snaps[0]
+        if not target:
+            raise RuntimeError(f"Snapshot '{snapshot_id}' not found")
+        return _execute_rollback_unlocked(target)
 
 
 def op_recover():
+    """Deterministic Aegis Recovery Engine (Phase 8 — fixes P0-1!)."""
     with TransactionLock():
-        if not TX_JOURNAL_FILE.is_file():
-            return {"recovered": False, "message": "No interrupted transaction journal found"}
-        tx = json.loads(TX_JOURNAL_FILE.read_text(encoding="utf-8"))
-        clear_tx_journal()
-        st = load_state()
-        st["status"] = "idle"
-        st["interrupted_transaction"] = False
-        st["last_error"] = None
-        save_state(st)
-        log_event("info", "interrupted_transaction_recovered", tx)
-        return {"recovered": True, "previous_journal": tx}
+        tx = read_tx_journal()
+        pac_lck = check_pacman_lock()
+        actions = []
+
+        # 1. Reconcile stale Pacman lock (NEVER delete if pacman is alive!)
+        if pac_lck["locked"]:
+            if pac_lck["pacman_alive"]:
+                raise RuntimeError("Cannot recover while an active pacman process is running")
+            PACMAN_DB_LOCK.unlink(missing_ok=True)
+            actions.append("removed_stale_pacman_lock")
+
+        if not tx:
+            st = load_state()
+            if st.get("status") in ("RECOVERY_REQUIRED", "ROLLBACK_REQUIRED"):
+                set_state("IDLE", interrupted_transaction=False, last_error=None)
+            return {"recovered": True, "strategy": "no_journal_lock_reconciled", "actions": actions}
+
+        phase = tx.get("phase", "")
+        tx_id = tx.get("tx_id", "")
+
+        # Clean any leftover staging files
+        if tx_id and (STAGING_DIR / tx_id).exists():
+            shutil.rmtree(STAGING_DIR / tx_id, ignore_errors=True)
+            actions.append("cleaned_staging_dir")
+
+        # 2. If interrupted BEFORE APPLYING, system was not mutated
+        if phase in ("SNAPSHOTTING", "DOWNLOADING", "VERIFYING_PACKAGES", "PREFLIGHT"):
+            clear_tx_journal()
+            set_state("IDLE", interrupted_transaction=False, last_error=None, progress_pct=0)
+            actions.append("clean_abort_before_mutation")
+            log_event("info", "recover_clean_abort", {"tx_id": tx_id, "phase": phase})
+            return {"recovered": True, "strategy": "abort_before_mutation", "actions": actions}
+
+        # 3. If interrupted DURING APPLYING / VERIFYING_SYSTEM / ROLLBACK_REQUIRED / ROLLING_BACK:
+        #    MUST reconcile by rolling back to verified snapshot + verified ESP backup!
+        snap_id = tx.get("snapshot")
+        snaps = list_snapshots()
+        target = next((s for s in snaps if s["id"] == snap_id), None) if snap_id else None
+        if not target or not target.get("esp_backup_valid"):
+            set_state(
+                "RECOVERY_REQUIRED",
+                interrupted_transaction=True,
+                last_error=f"Cannot auto-recover tx {tx_id}: snapshot '{snap_id}' or ESP backup invalid. Boot recovery USB.",
+            )
+            raise RuntimeError(f"Recovery blocked: valid snapshot + ESP backup required for tx {tx_id}")
+
+        rb_res = _execute_rollback_unlocked(target, tx_journal=tx)
+        actions.append(f"rolled_back_to_{snap_id}")
+        log_event("info", "recover_rolled_back", {"tx_id": tx_id, "snapshot": snap_id})
+        return {"recovered": True, "strategy": "rollback_to_pre_update_snapshot", "rollback": rb_res, "actions": actions}
+
+
+def op_health_check(boot_mode=False):
+    """Post-Boot Health Check (Phase 9): transitions BOOT_PENDING/REBOOT_REQUIRED -> COMPLETED or ROLLBACK_REQUIRED."""
+    checks = {}
+    failed = []
+
+    checks["kernel"] = run_cmd(["uname", "-r"]).stdout.strip() or "unknown"
+    checks["pacman_lock_clear"] = not check_pacman_lock()["locked"]
+    if not checks["pacman_lock_clear"]:
+        failed.append("pacman_db_locked")
+
+    checks["os_release_valid"] = OS_RELEASE_JSON.is_file()
+    if not checks["os_release_valid"]:
+        failed.append("os_release_missing")
+
+    sb = verify_secure_boot(phase="post")
+    checks["secure_boot"] = sb["status"]
+    if sb["enabled"] and not sb["ok"]:
+        failed.append("secure_boot_unsigned")
+
+    checks["boot_dir_present"] = BOOT_DIR.is_dir()
+    if not checks["boot_dir_present"]:
+        failed.append("boot_dir_missing")
+
+    # Check critical services when running on a real systemd host (not sandbox)
+    if not TEST_SANDBOX and shutil.which("systemctl"):
+        svcs = {}
+        for s in ("nord-updated.service", "NetworkManager.service"):
+            st_s = run_cmd(["systemctl", "is-active", s]).stdout.strip()
+            svcs[s] = st_s
+            if st_s != "active":
+                failed.append(f"service_{s}_{st_s}")
+        checks["services"] = svcs
+
+    healthy = len(failed) == 0
+    cur = load_state()
+    if boot_mode or cur.get("status") in ("REBOOT_REQUIRED", "BOOT_PENDING"):
+        set_state("HEALTH_CHECK")
+        if healthy:
+            clear_tx_journal()
+            set_state("COMPLETED", reboot_required=False, health_check_passed=True, last_error=None)
+        else:
+            set_state("ROLLBACK_REQUIRED", health_check_passed=False, last_error=f"Health check failed: {', '.join(failed)}")
+
+    result = {"healthy": healthy, "failed": failed, "checks": checks, "timestamp_utc": now_utc()}
+    log_event("info" if healthy else "error", "health_check", result)
+    return result
 
 
 def op_set_channel(channel):
@@ -886,7 +1157,9 @@ def op_set_channel(channel):
 
 
 def authorize_peer(pid, uid, action_id):
-    if uid == 0 or os.environ.get("NORD_UPDATE_SKIP_POLKIT") == "1":
+    if uid == 0:
+        return True
+    if _env_sandbox("NORD_UPDATE_SKIP_POLKIT") == "1":
         return True
     if not shutil.which("pkcheck"):
         return False
@@ -895,8 +1168,12 @@ def authorize_peer(pid, uid, action_id):
 
 
 def dispatch_rpc(req, peer_pid=0, peer_uid=0):
+    if not isinstance(req, dict):
+        return {"ok": False, "error": "Malformed RPC request"}
     method = req.get("method", "")
     params = req.get("params") or {}
+    if not isinstance(params, dict):
+        return {"ok": False, "error": "Malformed RPC params"}
 
     if method == "status":
         st = load_state()
@@ -909,8 +1186,9 @@ def dispatch_rpc(req, peer_pid=0, peer_uid=0):
         return {"ok": True, "result": list_snapshots()}
     if method == "check":
         return {"ok": True, "result": op_check(allow_downgrade=bool(params.get("allow_downgrade", False)))}
+    if method == "health-check":
+        return {"ok": True, "result": op_health_check(boot_mode=bool(params.get("boot", False)))}
 
-    # Privileged operations require root or Polkit authorization
     if method in ("download", "apply", "rollback", "channel", "recover"):
         if not authorize_peer(peer_pid, peer_uid, "org.nordlabs.update.manage"):
             return {"ok": False, "error": "Authorization denied by Polkit (org.nordlabs.update.manage)"}
@@ -945,7 +1223,7 @@ def handle_client(conn):
             if not data:
                 break
             chunks.append(data)
-            if b"\n" in data:
+            if b"\n" in data or sum(len(c) for c in chunks) > 262144:
                 break
         raw = b"".join(chunks).decode("utf-8").strip()
         req = json.loads(raw) if raw else {}
@@ -990,6 +1268,10 @@ def start_dbus_thread(require_dbus=False):
                 return json.dumps(dispatch_rpc({"method": "check"}, 0, 0))
 
             @dbus.service.method("org.nordlabs.Update1", out_signature="s")
+            def HealthCheck(self):
+                return json.dumps(dispatch_rpc({"method": "health-check"}, 0, 0))
+
+            @dbus.service.method("org.nordlabs.Update1", out_signature="s")
             def GetHistory(self):
                 return json.dumps(dispatch_rpc({"method": "history"}, 0, 0))
 
@@ -1000,8 +1282,7 @@ def start_dbus_thread(require_dbus=False):
         UpdateService(bus, "/org/nordlabs/Update1")
         GLib.MainLoop().run()
 
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def run_daemon(require_dbus=False):
@@ -1010,7 +1291,7 @@ def run_daemon(require_dbus=False):
     check_interrupted_on_startup()
     save_state(load_state())
 
-    if require_dbus or os.environ.get("NORD_UPDATE_DISABLE_DBUS") != "1":
+    if require_dbus or _env_sandbox("NORD_UPDATE_DISABLE_DBUS") != "1":
         start_dbus_thread(require_dbus=require_dbus)
 
     if SOCK_PATH.exists():
@@ -1025,7 +1306,7 @@ def run_daemon(require_dbus=False):
     except Exception:
         pass
     srv.listen(16)
-    log_event("info", "daemon_started", {"socket": str(SOCK_PATH)})
+    log_event("info", "daemon_started", {"socket": str(SOCK_PATH), "sandbox": TEST_SANDBOX})
 
     while True:
         conn, _ = srv.accept()
