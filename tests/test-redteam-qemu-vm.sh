@@ -240,9 +240,7 @@ build_boot_initrd() {
   done
   # Decompress fat/vfat/nls .ko.zst -> .ko so insmod loads them with zero external deps
   find "${d}/usr/lib/modules/${kver}/kernel/fs/fat" "${d}/usr/lib/modules/${kver}/kernel/fs/nls" -name '*.ko.zst' -exec zstd -q -d --rm {} \; 2>/dev/null || true
-  for applet in insmod; do
-    ln -sf busybox "${d}/bin/${applet}"
-  done
+  ln -sf busybox "${d}/bin/insmod"
   ln -sfn /usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
 
   cat > "${d}/init" <<'INIT'
