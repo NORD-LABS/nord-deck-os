@@ -47,9 +47,9 @@
       "nord-control-center",
       "nord-update",
       "nord-store",
+      "nord-performance",
       "heroic",
       "folio",
-      "omarchy-browser",
       "omarchy-terminal"
     ]
   },

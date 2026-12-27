@@ -3,6 +3,6 @@ Type=Application
 Name=NØRD Welcome
 Comment=NØRD DECK OS native welcome application
 Exec=/usr/local/bin/nord-welcome
-Icon=nord-control-center
+Icon=nord-welcome
 Categories=System;Settings;
 Terminal=false

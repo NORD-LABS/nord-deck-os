@@ -3,6 +3,6 @@ Type=Application
 Name=NØRD Diagnostics
 Comment=NØRD DECK OS native diagnostics application
 Exec=/usr/local/bin/nord-diagnostics
-Icon=nord-control-center
+Icon=nord-diagnostics
 Categories=System;Settings;
 Terminal=false

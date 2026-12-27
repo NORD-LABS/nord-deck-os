@@ -1,5 +1,23 @@
 # Changelog — NØRD DECK OS
 
+## [0.3.0-alpha.1] — Project Sentinel (2026-12-27)
+
+### Phase 1–4 — NØRD Update Hardening, Signed Release Infra, Transactional Recovery & Red Team (PR #5)
+- Resolved all 8 independent security audit findings in `nord-updated` / `nord-update`:
+  - Mandatory detached GPG signature, anti-replay (`expires_utc`), channel match, semver anti-downgrade, and package SHA-256 verification before any `apply`.
+  - Pure IPC CLI (`nord-update`) talking strictly to `nord-updated` over `/run/nord-update/nord-updated.sock` (`SO_PEERCRED` + Polkit `org.nordlabs.update.manage`) and D-Bus `org.nordlabs.Update1`.
+  - Global `flock` mutex, persistent crash journal (`transaction.json`) with startup detection and `nord-update recover`.
+  - Real byte-counted download progress and transfer speed.
+  - Distinct `stable`/`beta`/`nightly` channels writing `/etc/pacman.d/nord-channel.conf`, `packages/nord-deck-os-release/PKGBUILD`, `scripts/release-channel.sh`, and atomic GitHub Pages publisher workflow.
+  - Mandatory verified `/boot` ESP backup (`.tar.zst` + `.sha256` + `tar -t`) before mutation and strict rollback refusal if ESP backup is missing or corrupt.
+  - Strict Secure Boot gate before & after: unsigned EFI/kernel binary fails transaction as `failed_secure_boot`.
+- Added 15-scenario `tests/test-redteam-sentinel.sh` and real Btrfs+ESP loopback `tests/test-redteam-qemu-vm.sh` in CI.
+
+### Phase 5–7 — Aurora Polish, Velocity II & Release Gate (PR #6)
+- Authored 9 distinct Pistachio SVG app icons (`nord-{control-center,gaming-mode,update,welcome,store,performance,connect,storage,diagnostics}.svg`), GTK 3/4 dark integration, and removed missing-browser dock trigger.
+- Captured all 9 authentic `1280×800` `eDP-1`-only screenshots with zero stale notifications.
+- Published `docs/sbom-v0.3.0-alpha.1.json` (real `pacman -Q` package inventory) and `docs/reviews/project-sentinel-report-2026-12-27.md`.
+
 ## [0.2.0] — Project Evolution (2026-12-27)
 
 ### Phase 1 — Foundation (PR #1)
