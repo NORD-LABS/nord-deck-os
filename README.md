@@ -181,7 +181,7 @@ Full architectural breakdown and package list live in [docs/architecture.md](doc
 | **Installer** | ✅ | Validated end-to-end on hardware (offline cache + `ERASE-INTERNAL` guard) |
 | **Decky Loader** | 🔄 | First-boot installer integrated; individual plugins unaudited on hardware |
 | **Fortnite / EAC v2** | 🧪 | Conditional reversible dual-boot path documented; awaiting owner approval |
-| **Public Release ISO** | 🧪 | Alpha ISO live via direct mirror ([`deck.iso-nord.ca`](https://deck.iso-nord.ca/)); signed `v1.0.0` release after OLED &amp; GPG signing |
+| **Public Release ISO** | ✅ | Signed [`v0.3.0-alpha.1`](https://github.com/NORD-LABS/nord-deck-os/releases/tag/v0.3.0-alpha.1) pre-release live via [`deck.iso-nord.ca`](https://deck.iso-nord.ca/) + signed Beta OTA repository |
 
 ---
 
@@ -199,21 +199,34 @@ Nothing is claimed working until verified on physical hardware. See the full fea
 
 ## 🚀 Download, Build & Install
 
-### Direct ISO Download (Alpha · Steam Deck LCD)
+### Direct ISO Download (`v0.3.0-alpha.1` · Signed Alpha Pre-Release · Steam Deck LCD)
 
-| File | Size | SHA-256 |
+| File | Size | SHA-256 &amp; Signature |
 | :--- | :---: | :--- |
-| [**`nord-deck-os-2026.12.26-x86_64.iso`**](https://deck.iso-nord.ca/nord-deck-os-2026.12.26-x86_64.iso) | `5.25 GiB` | [`SHA256SUMS`](https://deck.iso-nord.ca/SHA256SUMS) (`b0ae0ec4…35449`) |
+| [**`nord-deck-os-0.3.0-alpha.1-x86_64.iso`**](https://deck.iso-nord.ca/nord-deck-os-0.3.0-alpha.1-x86_64.iso) | `5.01 GiB` | [`ISO-SHA256SUMS`](https://deck.iso-nord.ca/ISO-SHA256SUMS) (`db3fac5c…9732`) · [`.asc`](https://deck.iso-nord.ca/nord-deck-os-0.3.0-alpha.1-x86_64.iso.asc) |
+| [`nord-deck-os-2026.12.26-x86_64.iso`](https://deck.iso-nord.ca/nord-deck-os-2026.12.26-x86_64.iso) *(legacy rollback)* | `5.25 GiB` | [`SHA256SUMS`](https://deck.iso-nord.ca/SHA256SUMS) (`b0ae0ec4…35449`) |
 
-Verify integrity after downloading:
+Verify GPG signature and SHA-256 after downloading:
 
 ```sh
-curl -LO https://deck.iso-nord.ca/SHA256SUMS
-sha256sum -c SHA256SUMS
+curl -LO https://deck.iso-nord.ca/nord.gpg
+curl -LO https://deck.iso-nord.ca/ISO-SHA256SUMS
+curl -LO https://deck.iso-nord.ca/ISO-SHA256SUMS.asc
+gpg --import nord.gpg
+gpg --verify ISO-SHA256SUMS.asc ISO-SHA256SUMS
+sha256sum -c --ignore-missing ISO-SHA256SUMS
+```
+
+Already running NØRD DECK OS? Upgrade in-place without reinstalling via **NØRD Update 2.0**:
+
+```sh
+nord-update channel beta
+nord-update check
+nord-update apply
 ```
 
 > [!NOTE]
-> Hosted on our self-hosted NØRD mirror ([`deck.iso-nord.ca`](https://deck.iso-nord.ca/)) because the full offline-capable ISO exceeds GitHub Releases' 2 GiB per-file limit. This is an **alpha** image — review [Security Model](docs/security-model.md) and [Known Issues](docs/known-issues.md) before flashing.
+> Hosted on our self-hosted NØRD mirror ([`deck.iso-nord.ca`](https://deck.iso-nord.ca/), HTTP Range resumable) because the full offline-capable ISO (987 pre-staged packages) exceeds GitHub Releases' 2 GiB per-file limit. Official GitHub Pre-Release with signed packages, SBOM &amp; checksums: [`v0.3.0-alpha.1`](https://github.com/NORD-LABS/nord-deck-os/releases/tag/v0.3.0-alpha.1). Review [Security Model](docs/security-model.md), [Trust Architecture](docs/trust-architecture.md), and [Known Issues](docs/known-issues.md) before flashing.
 
 ### Build from Source
 
