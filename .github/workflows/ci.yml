@@ -75,6 +75,9 @@ jobs:
       - name: Phase 1 Foundation integration tests
         run: ./tests/test-foundation.sh
 
+      - name: Phase 3 Project Velocity tests
+        run: ./tests/test-velocity.sh
+
   eac-crypto-guard:
     name: EAC AEAD crypto & signature guard
     runs-on: ubuntu-latest

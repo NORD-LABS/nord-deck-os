@@ -46,6 +46,10 @@ export MANGOHUD_CONFIGFILE="${MANGOHUD_CFG}"
 export MANGOHUD="${MANGOHUD:-0}"
 export ENABLE_GAMESCOPE_WSI=1
 export DXVK_HDR="${DXVK_HDR:-0}"
+# Project Velocity: RADV Graphics Pipeline Library + shader cache sizing
+export RADV_PERFTEST="${RADV_PERFTEST:-gpl}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-12G}"
+export DXVK_STATE_CACHE=1
 
 if command -v mangoapp >/dev/null 2>&1; then
   GAMESCOPE_ARGS+=(--mangoapp)
