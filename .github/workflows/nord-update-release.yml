@@ -1,0 +1,66 @@
+name: NØRD Update Release Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0)"
+        required: true
+      channel:
+        description: "Release channel"
+        type: choice
+        options: [stable, beta, nightly]
+        default: stable
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    name: Build & verify update manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate update manifest
+        env:
+          REL_VER: ${{ inputs.version }}
+          REL_CH: ${{ inputs.channel }}
+        run: |
+          mkdir -p "dist-update/${REL_CH}"
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+          ver = os.environ["REL_VER"]
+          ch = os.environ["REL_CH"]
+          sha = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], text=True).strip()
+          m = {
+              "version": ver,
+              "channel": ch,
+              "git_commit": sha,
+              "released_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "signed": False,
+              "requires_reboot": True,
+          }
+          with open(f"dist-update/{ch}/manifest.json", "w") as f:
+              json.dump(m, f, indent=2)
+          PY
+
+      - name: Sign manifest if GPG signing key secret is configured
+        env:
+          GPG_KEY: ${{ secrets.NORD_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${GPG_KEY}" ]]; then
+            echo "NORD_GPG_PRIVATE_KEY secret not configured — leaving manifest explicitly unsigned (never claiming signed)."
+            exit 0
+          fi
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          chmod 700 "${GNUPGHOME}"
+          printf '%s' "${GPG_KEY}" | gpg --batch --import
+          gpg --batch --yes --armor --detach-sign "dist-update/${{ inputs.channel }}/manifest.json"
+          gpg --verify "dist-update/${{ inputs.channel }}/manifest.json.asc" "dist-update/${{ inputs.channel }}/manifest.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nord-update-manifest-${{ inputs.channel }}
+          path: dist-update/

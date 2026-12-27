@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "codename": "Aurora 2.0",
+  "channel": "stable",
+  "released_utc": "2026-12-27T00:00:00Z",
+  "signature_required": false,
+  "changelog": [
+    "Phase 1: Hardened installer with canonical disk validation, fail-fast pacstrap, real Btrfs recovery, and modular packages.d",
+    "Phase 2: Aurora 2.0 Pistachio design system, shared NordComponents, TV 10-ft mode, FR/EN i18n, and accessibility",
+    "Phase 3: Project Velocity zram zstd, kernel VM tuning, RADV GPL, shader cache & per-game power profiles",
+    "Phase 4: NØRD Update native daemon, CLI, Qt 6/QML app, Btrfs snapshot + ESP backup & atomic rollback"
+  ],
+  "requires_reboot": true
+}
