@@ -52,14 +52,35 @@ jobs:
           '
           ls -lh dist-pkgs/*.pkg.tar.zst
 
-      - name: Preserve existing published sibling channels before atomic update
+      - name: Preserve FULL existing sibling channels (manifests + repos + packages + DBs)
         run: |
           mkdir -p site/updates site/repo
+          BASE="https://nord-labs.github.io/nord-deck-os"
           for ch in stable beta nightly; do
             if [[ "${ch}" == "${{ inputs.channel }}" ]]; then continue; fi
-            mkdir -p "site/updates/${ch}"
-            curl -fsSL "https://nord-labs.github.io/nord-deck-os/updates/${ch}/manifest.json" -o "site/updates/${ch}/manifest.json" 2>/dev/null || rmdir "site/updates/${ch}" 2>/dev/null || true
-            curl -fsSL "https://nord-labs.github.io/nord-deck-os/updates/${ch}/manifest.json.asc" -o "site/updates/${ch}/manifest.json.asc" 2>/dev/null || true
+            mkdir -p "site/updates/${ch}" "site/repo/${ch}/x86_64"
+            if curl -fsSL "${BASE}/updates/${ch}/manifest.json" -o "site/updates/${ch}/manifest.json" 2>/dev/null; then
+              curl -fsSL "${BASE}/updates/${ch}/manifest.json.asc" -o "site/updates/${ch}/manifest.json.asc" 2>/dev/null || true
+              # Download Pacman DBs + signatures for sibling channel
+              for db in "nord-${ch}.db" "nord-${ch}.db.sig" "nord-${ch}.db.tar.zst" "nord-${ch}.db.tar.zst.sig" \
+                        "nord-${ch}.files" "nord-${ch}.files.sig" "nord-${ch}.files.tar.zst" "nord-${ch}.files.tar.zst.sig"; do
+                curl -fsSL "${BASE}/repo/${ch}/x86_64/${db}" -o "site/repo/${ch}/x86_64/${db}" 2>/dev/null || true
+              done
+              # Download every package & .sig referenced by the sibling channel's manifest
+              python3 - "site/updates/${ch}/manifest.json" "site/repo/${ch}/x86_64" <<'PY'
+          import json, pathlib, sys, urllib.request
+          m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          dst = pathlib.Path(sys.argv[2])
+          for pkg in m.get("packages", []):
+              for key in ("url", "sig_url"):
+                  u = pkg.get(key)
+                  if u:
+                      fname = pathlib.Path(u).name
+                      urllib.request.urlretrieve(u, dst / fname)
+          PY
+            else
+              rm -rf "site/updates/${ch}" "site/repo/${ch}"
+            fi
           done
 
       - name: Sign packages, Pacman DB & Manifest V2 atomically
@@ -81,6 +102,30 @@ jobs:
             ./scripts/release-channel.sh "${REL_CH}" "${REL_VER}" "${REL_SEQ}" /src/site /src/dist-pkgs
             gpg --export "${FPR}" > /src/site/nord.gpg
           '
+
+      - name: Pre-promotion integrity gate (every published channel manifest has all packages & DBs present)
+        run: |
+          python3 - site <<'PY'
+          import json, pathlib, sys
+          site = pathlib.Path(sys.argv[1])
+          found = 0
+          for ch in ("stable", "beta", "nightly"):
+              mf = site / "updates" / ch / "manifest.json"
+              if not mf.exists():
+                  continue
+              found += 1
+              m = json.loads(mf.read_text(encoding="utf-8"))
+              pkgs = m.get("packages", [])
+              assert pkgs, f"Channel {ch} has empty package list!"
+              repo_dir = site / "repo" / ch / "x86_64"
+              assert (repo_dir / f"nord-{ch}.db.tar.zst").exists(), f"Missing Pacman DB for {ch}"
+              for p in pkgs:
+                  fname = pathlib.Path(p["url"]).name
+                  assert (repo_dir / fname).exists(), f"Missing package {fname} in {ch}"
+                  assert (repo_dir / f"{fname}.sig").exists(), f"Missing signature {fname}.sig in {ch}"
+              print(f"OK channel={ch} version={m['version']} packages={len(pkgs)}")
+          assert found >= 1, "No published channel manifests found!"
+          PY
 
       - uses: actions/upload-artifact@v4
         with:

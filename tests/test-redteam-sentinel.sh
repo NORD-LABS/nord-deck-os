@@ -23,7 +23,7 @@ PASS=0
 ok() { echo "  [PASS] $*"; PASS=$((PASS + 1)); }
 fail() { echo "  [FAIL] $*" >&2; exit 1; }
 
-echo "=== Project Aegis — 24-Scenario Adversarial Matrix ==="
+echo "=== Project Aegis — 25-Scenario Adversarial Matrix ==="
 python3 -m py_compile "${DAEMON}" "${UPD}"
 
 # Ephemeral GPG keys (trusted + untrusted rogue key)
@@ -135,17 +135,29 @@ start_daemon() {
   sleep 0.1
 }
 
+export NORD_UPDATE_BOOT_ID="boot-session-0001"
 PKG_URL="http://127.0.0.1:${PORT}/pkgs/nord-deck-os-release-0.3.0alpha1-1-any.pkg.tar.zst"
 start_daemon
 
-# T01: Valid Manifest V2 signed update + real streamed bytes + health-check -> COMPLETED
+# T01: Valid Manifest V2 signed update + fake same-boot health-check REFUSED + real post-reboot health-check -> COMPLETED
 write_v2_manifest stable "0.3.0-alpha.1" 10 "2029-12-31T00:00:00Z" "${PKG_SHA}" "${PKG_SIZE}" "${PKG_URL}"
 "${UPD}" check --json | jq -e '.signature_status == "verified" and .manifest_verified == true and .download_size_bytes > 60000' >/dev/null || fail "T01 check"
 "${UPD}" download --json | jq -e '.bytes_transferred >= 65536 and .download_speed_kbps > 0' >/dev/null || fail "T01 download"
 "${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.release_seq == 10' >/dev/null || fail "T01 apply"
-"${UPD}" health-check --boot --json | jq -e '.healthy == true' >/dev/null || fail "T01 health-check"
-"${UPD}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true' >/dev/null || fail "T01 completed"
-ok "T01: Manifest V2 signed update + streamed byte speed + Post-Boot Health Check -> COMPLETED"
+
+# P0-3 Explicit Test: Same-boot health-check MUST NOT mark COMPLETED and MUST preserve transaction.json!
+"${UPD}" health-check --boot --json | jq -e '.healthy == false and .reboot_confirmed == false' >/dev/null || fail "T01b same-boot health-check was not refused"
+"${UPD}" status --json | jq -e '.status == "REBOOT_REQUIRED"' >/dev/null || fail "T01b status changed without reboot"
+[[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "T01b transaction.json cleared before reboot"
+ok "T01a: Same-boot health-check REFUSED (status stays REBOOT_REQUIRED & journal preserved)"
+
+# Simulate genuine reboot with new boot_id -> health-check now confirms COMPLETED!
+export NORD_UPDATE_BOOT_ID="boot-session-0002"
+start_daemon
+"${UPD}" health-check --boot --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null || fail "T01c post-reboot health-check"
+"${UPD}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true and .confirmed_boot_id == "boot-session-0002"' >/dev/null || fail "T01c completed"
+[[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "T01c journal not cleared after confirmed reboot"
+ok "T01b: Genuine post-reboot health-check (new boot_id) confirmed -> COMPLETED"
 
 # T02: Monotonic anti-replay (still-unexpired manifest with older release_seq=9 rejected!)
 write_v2_manifest stable "0.3.0-alpha.2" 9 "2029-12-31T00:00:00Z" "${PKG_SHA}" "${PKG_SIZE}" "${PKG_URL}"
@@ -290,4 +302,4 @@ else
   ok "T24: Root user skips Polkit (verified non-root path in code)"
 fi
 
-echo "=== Project Aegis Adversarial Matrix: ${PASS}/24 PASSED ==="
+echo "=== Project Aegis Adversarial Matrix: ${PASS}/25 PASSED ==="

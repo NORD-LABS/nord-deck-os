@@ -81,6 +81,9 @@ jobs:
       - name: Phase 4 NØRD Update tests
         run: ./tests/test-nord-update.sh
 
+      - name: Multichannel repository preservation test
+        run: ./tests/test-multichannel-publish.sh
+
       - name: Phase 5 & 6 NØRD Ecosystem + Core tests
         run: ./tests/test-ecosystem-core.sh
 
@@ -115,4 +118,5 @@ jobs:
               btrfs-progs dosfstools gptfdisk jq zstd tar fakeroot mkinitcpio
             ./tests/test-eac-qemu-ovmf.sh
             ./tests/test-redteam-qemu-vm.sh
+            ./tests/test-crucible-uefi-boot.sh
           '
