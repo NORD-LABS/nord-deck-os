@@ -107,6 +107,7 @@ stop_daemon() {
     wait "${DAEMON_PID}" 2>/dev/null || true
     DAEMON_PID=""
   fi
+  rm -f "${NORD_UPDATE_RUN_DIR:-}/nord-updated.sock" 2>/dev/null || true
 }
 
 cleanup() {
