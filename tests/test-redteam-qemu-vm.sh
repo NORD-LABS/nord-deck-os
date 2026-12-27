@@ -44,8 +44,9 @@ btrfs subvolume create "${TMP}/top/@snapshots" >/dev/null
 umount "${TMP}/top"
 
 mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
-mkdir -p "${TMP}/mnt/home/deck" "${TMP}/mnt/.snapshots" "${TMP}/mnt/boot" "${TMP}/mnt/etc/nord"
+mkdir -p "${TMP}/mnt/home" "${TMP}/mnt/.snapshots" "${TMP}/mnt/boot" "${TMP}/mnt/etc/nord"
 mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
+mkdir -p "${TMP}/mnt/home/deck"
 mount -o subvol=@snapshots "${LOOP_BTRFS}" "${TMP}/mnt/.snapshots"
 mount "${LOOP_ESP}" "${TMP}/mnt/boot"
 
