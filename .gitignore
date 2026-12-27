@@ -25,6 +25,8 @@ aur-builds/
 .qemu/
 .vm-work/
 .vm-checkpoint/
+.iso-pkgcache/
+.ascension-backups/
 profile/airootfs/opt/nord-local-repo/
 profile/airootfs/opt/pkg-cache/
 

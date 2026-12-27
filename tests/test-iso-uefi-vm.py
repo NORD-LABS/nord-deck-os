@@ -202,7 +202,7 @@ Description=NORD Ship Installed Disk Verification
 After=multi-user.target nord-updated.service
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'exec > /dev/ttyS0 2>&1; echo "INSTALLED_UEFI=$(test -d /sys/firmware/efi && echo 1 || echo 0)"; echo "INSTALLED_KERNEL=$(uname -r)"; echo "INSTALLED_ROOT=$(findmnt -n -o SOURCE,FSTYPE,OPTIONS /)"; echo "INSTALLED_HOME=$(findmnt -n -o SOURCE,FSTYPE /home)"; echo "INSTALLED_KEYRING=$(gpg --show-keys --with-colons /usr/share/pacman/keyrings/nord.gpg 2>/dev/null | awk -F: "\\$1==\\"fpr\\"{print \\$10; exit}")"; echo "INSTALLED_UPD_SVC=$(systemctl is-active nord-updated.service || true)"; echo "INSTALLED_HEALTH=$(nord-update health-check --json 2>&1 | tr -d "\\n")"; echo "INSTALLED_BOOT_COMPLETE"; poweroff -f'
+ExecStart=/bin/bash -c 'exec > /dev/ttyS0 2>&1; echo "INSTALLED_UEFI=$(test -d /sys/firmware/efi && echo 1 || echo 0)"; echo "INSTALLED_KERNEL=$(uname -r)"; echo "INSTALLED_ROOT=$(findmnt -n -o SOURCE,FSTYPE,OPTIONS /)"; echo "INSTALLED_HOME=$(findmnt -n -o SOURCE,FSTYPE /home)"; echo "INSTALLED_KEYRING=$(gpg --show-keys --with-colons /usr/share/pacman/keyrings/nord.gpg 2>/dev/null | grep -m1 ^fpr: | cut -d: -f10)"; echo "INSTALLED_UPD_SVC=$(systemctl is-active nord-updated.service || true)"; echo "INSTALLED_HEALTH=$(nord-update health-check --json 2>&1 | tr -d "\\n")"; echo "INSTALLED_BOOT_COMPLETE"; poweroff -f'
 [Install]
 WantedBy=multi-user.target
 UNIT
