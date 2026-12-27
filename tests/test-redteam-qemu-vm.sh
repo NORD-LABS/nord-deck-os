@@ -81,6 +81,10 @@ gpg --batch --passphrase '' --quick-generate-key "NORD Crucible <crucible@nordla
 FPR="$(gpg --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
 gpg --export "${FPR}" > "${TMP}/nord-crucible.gpg"
 gpg --batch --yes --detach-sign --local-user "${FPR}" "${PKG_B}"
+# Trust the ephemeral test key inside pacman's keyring so REAL pacman -U verifies the .sig too!
+pacman-key --init >/dev/null 2>&1 || true
+pacman-key --add "${TMP}/nord-crucible.gpg" >/dev/null 2>&1
+pacman-key --lsign-key "${FPR}" >/dev/null 2>&1
 
 # 3. Create disposable FAT32 ESP + Btrfs root (@, @home, @snapshots)
 truncate -s 64M "${TMP}/esp.img"
