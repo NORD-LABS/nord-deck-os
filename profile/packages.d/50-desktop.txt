@@ -1,0 +1,19 @@
+# Desktop Mode (Omarchy + Hyprland + Quickshell + Project Aurora)
+omarchy
+hyprland
+uwsm
+greetd
+greetd-tuigreet
+xdg-desktop-portal-hyprland
+qt5-wayland
+qt6-wayland
+qt6-imageformats
+owe
+squeekboard
+network-manager-applet
+bluetui
+polkit-gnome
+xdg-user-dirs
+python-evdev
+python-dbus
+python-gobject

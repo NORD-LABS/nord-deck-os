@@ -1,0 +1,8 @@
+# Packages from [nord-local] signed repository (see docs/driver-manifest.md)
+steamdeck-dsp
+steam-powerbuttond-git
+jupiter-fan-control
+ryzenadj
+heroic-games-launcher-bin
+sunshine-bin
+noisetorch

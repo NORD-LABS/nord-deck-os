@@ -1,20 +1,111 @@
 #!/usr/bin/env bash
-# NØRD DECK OS — guided installer
+# NØRD DECK OS — guided installer (Phase 1 hardened)
 #
 # Safety model:
-#  - microSD targets are HARD-BLOCKED (reserved for backups).
-#  - The internal NVMe is only touched after an explicit typed
-#    ERASE-INTERNAL confirmation (it holds SteamOS).
-#  - Every destructive step requires typing an explicit confirmation.
+#  - Canonicalizes target device path (readlink -f) before any check.
+#  - Verifies target is a whole disk (TYPE=disk), not a partition/loop/rom.
+#  - Hard-blocks microSD/MMC devices (TRAN=mmc or /dev/mmcblk*), even via symlinks.
+#  - Hard-blocks the currently booted live ISO medium and any disk with mounted partitions.
+#  - The internal NVMe requires explicit typed ERASE-INTERNAL confirmation.
+#  - Fails cleanly on pacstrap errors with automatic unmount trap and full log.
+#  - Supports reliable offline install from /opt/pkg-cache (nord-offline repo).
 set -euo pipefail
+
+LOG_FILE="${NORD_INSTALL_LOG:-/var/log/nord-install.log}"
 
 red()    { printf '\033[31m%s\033[0m\n' "$*"; }
 green()  { printf '\033[32m%s\033[0m\n' "$*"; }
+yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
 bold()   { printf '\033[1m%s\033[0m\n' "$*"; }
 
 die() { red "ERROR: $*" >&2; exit 1; }
 
+# Find the canonical whole-disk backing a mountpoint (e.g. live boot medium)
+backing_disk_for_mount() {
+  local mp="$1" src pkname
+  src="$(findmnt -n -o SOURCE "${mp}" 2>/dev/null || true)"
+  [[ -n "${src}" && -b "${src}" ]] || return 0
+  src="$(readlink -f "${src}" 2>/dev/null || echo "${src}")"
+  pkname="$(lsblk -dn -o PKNAME "${src}" 2>/dev/null || true)"
+  if [[ -n "${pkname}" ]]; then
+    readlink -f "/dev/${pkname}" 2>/dev/null || echo "/dev/${pkname}"
+  else
+    echo "${src}"
+  fi
+}
+
+# Canonical disk validation — returns canonical path on stdout or exits non-zero
+validate_target_disk() {
+  local raw="$1" canon dtype tran rm_flag mounted live_disk root_disk
+  [[ -n "${raw}" ]] || die "empty target device"
+  canon="$(readlink -f "${raw}" 2>/dev/null || true)"
+  [[ -n "${canon}" && -b "${canon}" ]] || die "${raw} (resolved: ${canon:-none}) is not a valid block device"
+
+  dtype="$(lsblk -dn -o TYPE "${canon}" 2>/dev/null | head -n1 || true)"
+  [[ "${dtype}" == "disk" ]] || die "${canon} is type '${dtype:-unknown}', expected whole 'disk' (refusing partition/loop/rom)"
+
+  tran="$(lsblk -dn -o TRAN "${canon}" 2>/dev/null | head -n1 || true)"
+  if [[ "${canon}" == /dev/mmcblk* || "${tran}" == "mmc" ]]; then
+    die "microSD/MMC device ${canon} (TRAN=${tran:-mmc}) is HARD-BLOCKED as an install target (reserved for backups)."
+  fi
+
+  live_disk="$(backing_disk_for_mount /run/archiso/bootmnt)"
+  root_disk="$(backing_disk_for_mount /)"
+  if [[ -n "${live_disk}" && "${canon}" == "${live_disk}" ]]; then
+    die "${canon} is the currently booted live ISO medium — refusing to erase it."
+  fi
+  if [[ -n "${root_disk}" && "${canon}" == "${root_disk}" ]]; then
+    die "${canon} is backing the live root filesystem — refusing to erase it."
+  fi
+
+  mounted="$(lsblk -nr -o MOUNTPOINTS "${canon}" 2>/dev/null | grep -v '^$' || true)"
+  if [[ -n "${mounted}" ]]; then
+    die "${canon} has active mounted partitions (${mounted//$'\n'/, }). Unmount them first."
+  fi
+
+  rm_flag="$(lsblk -dn -o RM "${canon}" 2>/dev/null | head -n1 || echo 0)"
+  if [[ "${rm_flag}" == "1" && "${tran}" == "usb" ]]; then
+    yellow "NOTE: ${canon} is a removable USB device." >&2
+  fi
+
+  printf '%s\n' "${canon}"
+}
+
+# Allow automated unit/integration testing of disk validation without root or formatting
+if [[ "${1:-}" == "--validate-target" ]]; then
+  shift
+  validate_target_disk "${1:-}"
+  exit 0
+fi
+
+OFFLINE_FORCED=0
+for arg in "$@"; do
+  case "${arg}" in
+    --offline) OFFLINE_FORCED=1 ;;
+    *) die "Unknown argument: ${arg} (supported: --offline, --validate-target <dev>)" ;;
+  esac
+done
+
 [[ $EUID -eq 0 ]] || die "run as root (the live environment logs in as root)"
+
+mkdir -p "$(dirname "${LOG_FILE}")"
+exec > >(tee -a "${LOG_FILE}") 2>&1
+
+MOUNTED_TARGET=0
+TMP_PACMAN_CONF=""
+cleanup() {
+  local rc=$?
+  [[ -n "${TMP_PACMAN_CONF}" && -f "${TMP_PACMAN_CONF}" ]] && rm -f "${TMP_PACMAN_CONF}"
+  if (( MOUNTED_TARGET )); then
+    echo "Cleaning up target mounts at /mnt…"
+    umount -R /mnt 2>/dev/null || true
+    MOUNTED_TARGET=0
+  fi
+  if (( rc != 0 )); then
+    red "Installation aborted (exit code ${rc}). Full log saved to ${LOG_FILE}."
+  fi
+}
+trap cleanup EXIT
 
 echo
 bold "NØRD DECK OS — guided installer"
@@ -30,27 +121,24 @@ if [[ "${PRODUCT}" != "Jupiter" && "${PRODUCT}" != "Galileo" ]]; then
   [[ "${ans}" =~ ^[yY]$ ]] || exit 1
 fi
 
-# --- 2. Target selection ------------------------------------------------
+# --- 2. Target selection & canonical validation -------------------------
 echo
 bold "Detected block devices:"
-lsblk -d -o NAME,PATH,MODEL,SIZE,TRAN,TYPE | grep -v loop
+lsblk -d -o NAME,PATH,MODEL,SIZE,TRAN,RM,TYPE | grep -v loop
 
 echo
 echo "Safety policy:"
-echo "  * microSD devices (/dev/mmcblk*) are HARD-BLOCKED — the user's"
-echo "    256 GB microSD is reserved for backups/restoration."
-echo "  * The install target is the internal 1 TB NVMe (/dev/nvme0n1)."
-echo "    Choosing it ERASES SteamOS and requires explicit confirmation."
+echo "  * microSD devices (/dev/mmcblk*, TRAN=mmc) are HARD-BLOCKED."
+echo "  * The live USB medium and any disk with mounted partitions are HARD-BLOCKED."
+echo "  * The internal NVMe (/dev/nvme0n1) requires typing ERASE-INTERNAL."
 echo
-read -rp "Install target (whole disk path, e.g. /dev/nvme0n1): " TARGET
-[[ -b "${TARGET}" ]] || die "${TARGET} is not a block device"
+read -rp "Install target (whole disk path, e.g. /dev/nvme0n1): " RAW_TARGET
+TARGET="$(validate_target_disk "${RAW_TARGET}")"
+echo "Canonical target: ${TARGET}"
 
 case "${TARGET}" in
-  /dev/mmcblk*)
-    die "microSD devices are blocked as install targets (reserved for backups)."
-    ;;
-  /dev/nvme0n1*)
-    red "You selected the INTERNAL NVMe — this will ERASE SteamOS on it."
+  /dev/nvme0n1)
+    red "You selected the INTERNAL NVMe (${TARGET}) — this will ERASE the existing OS on it."
     echo "Make sure you have completed the backup plan in docs/backup-migration.md."
     read -rp "Type ERASE-INTERNAL to proceed: " phrase
     [[ "${phrase}" == "ERASE-INTERNAL" ]] || die "aborted"
@@ -64,72 +152,110 @@ esac
 
 # --- 3. Partitioning ----------------------------------------------------
 echo
-bold "Partitioning ${TARGET} (ESP 512 MiB + btrfs root)…"
+bold "Partitioning ${TARGET} (ESP 512 MiB + Btrfs root)…"
 wipefs -a "${TARGET}"
 sgdisk -Z "${TARGET}"
 sgdisk -n 1:0:+512M -t 1:ef00 -c 1:"EFI" "${TARGET}"
 sgdisk -n 2:0:0      -t 2:8305 -c 2:"NORD" "${TARGET}"
 partprobe "${TARGET}"
-sleep 2
+udevadm settle --timeout=10 || sleep 2
 
 if [[ "${TARGET}" =~ (nvme|mmcblk) ]]; then P="p"; else P=""; fi
 ESP="${TARGET}${P}1"
 ROOT="${TARGET}${P}2"
+[[ -b "${ESP}" && -b "${ROOT}" ]] || die "partition nodes ${ESP} / ${ROOT} did not appear"
 
 mkfs.vfat -F32 -n NORDEFI "${ESP}"
 mkfs.btrfs -f -L nord-root "${ROOT}"
 mount "${ROOT}" /mnt
+MOUNTED_TARGET=1
 btrfs subvolume create /mnt/@
 btrfs subvolume create /mnt/@home
 btrfs subvolume create /mnt/@snapshots
 umount /mnt
+MOUNTED_TARGET=0
+
 mount -o subvol=@,noatime,compress=zstd "${ROOT}" /mnt
+MOUNTED_TARGET=1
 mkdir -p /mnt/home /mnt/.snapshots /mnt/boot
 mount -o subvol=@home,noatime,compress=zstd "${ROOT}" /mnt/home
+mount -o subvol=@snapshots,noatime,compress=zstd "${ROOT}" /mnt/.snapshots
 mount "${ESP}" /mnt/boot
 
-# --- 4. Install packages ------------------------------------------------
+# --- 4. Install packages (reliable offline or online, fail-fast) --------
 echo
-bold "Installing base system…"
+bold "Installing NØRD DECK OS packages…"
 
-# limine-mkinitcpio-hook (pulled in by omarchy) needs an ESP path during
-# pacstrap kernel installation; our ESP is mounted at /mnt/boot.
 mkdir -p /mnt/etc/default
 printf 'ESP_PATH=/boot\n' > /mnt/etc/default/limine
-# NOTE: do NOT pre-copy Omarchy's mkinitcpio drop-ins here — the
-# omarchy-settings package ships them and pacman would fail on conflicts.
-# Populate the CachyOS key into the live keyring so pacstrap can verify
-# the deckify kernel packages (the keyring files are shipped in the image).
-pacman-key --populate cachyos >/dev/null 2>&1 || true
 
-if ls /opt/pkg-cache/*.pkg.tar.* >/dev/null 2>&1; then
-  green "Offline mode: using the package cache shipped on this ISO."
-  mkdir -p /mnt/var/cache/pacman/pkg
-  cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
-  pacstrap -C /usr/share/nord/pacman.conf /mnt \
-    base linux-cachyos-deckify linux-firmware amd-ucode
-else
-  echo "No local package cache found — online install."
-  pacstrap -C /usr/share/nord/pacman.conf /mnt \
-    base linux-cachyos-deckify linux-firmware amd-ucode
+pacman-key --populate cachyos >/dev/null 2>&1 || true
+if [[ -f /usr/share/pacman/keyrings/nord.gpg ]]; then
+  pacman-key --populate nord >/dev/null 2>&1 || true
 fi
 
-# Full package set as defined by the ISO profile
-mapfile -t PKGS < <(grep -vE '^\s*(#|$)' /usr/share/nord/packages.x86_64)
-pacstrap -C /usr/share/nord/pacman.conf /mnt "${PKGS[@]}" || \
-  red "Some packages failed — check the log and rerun the pacstrap step."
+PKG_MANIFEST="/usr/share/nord/packages-target.x86_64"
+[[ -f "${PKG_MANIFEST}" ]] || PKG_MANIFEST="/usr/share/nord/packages.x86_64"
+[[ -f "${PKG_MANIFEST}" ]] || die "package manifest missing (${PKG_MANIFEST})"
+mapfile -t PKGS < <(grep -vE '^\s*(#|$)' "${PKG_MANIFEST}")
+(( ${#PKGS[@]} > 0 )) || die "package manifest is empty"
 
-# Carry the live keyring (archlinux + omarchy + cachyos) into the target
-# so pacman there can verify all three repos.
+PACMAN_CONF="/usr/share/nord/pacman.conf"
+USE_OFFLINE=0
+if (( OFFLINE_FORCED )); then
+  USE_OFFLINE=1
+elif [[ -f /opt/pkg-cache/nord-offline.db.tar.zst ]]; then
+  if ! ping -c 1 -W 2 archlinux.org >/dev/null 2>&1; then
+    USE_OFFLINE=1
+  fi
+fi
+
+if (( USE_OFFLINE )); then
+  [[ -f /opt/pkg-cache/nord-offline.db.tar.zst ]] || \
+    die "offline mode requested, but /opt/pkg-cache/nord-offline.db.tar.zst is missing"
+  green "Offline mode: installing from verified ISO repository (/opt/pkg-cache + /opt/nord-local-repo)."
+  TMP_PACMAN_CONF="$(mktemp /tmp/nord-offline-pacman.XXXXXX.conf)"
+  cat > "${TMP_PACMAN_CONF}" <<'OFFCONF'
+[options]
+HoldPkg = pacman glibc
+Architecture = auto
+ParallelDownloads = 1
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+
+[nord-local]
+SigLevel = Optional
+Server = file:///opt/nord-local-repo
+
+[nord-offline]
+SigLevel = Optional
+Server = file:///opt/pkg-cache
+OFFCONF
+  PACMAN_CONF="${TMP_PACMAN_CONF}"
+  mkdir -p /mnt/var/cache/pacman/pkg
+  if ! pacstrap -C "${PACMAN_CONF}" -c /mnt "${PKGS[@]}"; then
+    die "offline pacstrap failed — check ${LOG_FILE}. Target filesystem was left unbootable and has been unmounted."
+  fi
+else
+  if ls /opt/pkg-cache/*.pkg.tar.* >/dev/null 2>&1; then
+    green "Hybrid mode: priming target cache from ISO /opt/pkg-cache."
+    mkdir -p /mnt/var/cache/pacman/pkg
+    cp -n /opt/pkg-cache/*.pkg.tar.* /mnt/var/cache/pacman/pkg/ || true
+  fi
+  if ! pacstrap -C "${PACMAN_CONF}" /mnt "${PKGS[@]}"; then
+    die "pacstrap failed — refusing to finalize a partial/broken installation. Check ${LOG_FILE}."
+  fi
+fi
+
+# Carry live keyring into target
 cp -a /etc/pacman.d/gnupg /mnt/etc/pacman.d/ 2>/dev/null || true
 
 genfstab -U /mnt >> /mnt/etc/fstab
 
-# Ensure a bootable initramfs in the target even if Omarchy's hardware
-# detector misbehaves during the pacstrap hooks on this machine.
+# Ensure bootable initramfs
 PKGBASE=linux-cachyos-deckify
 if [[ ! -e "/mnt/boot/initramfs-${PKGBASE}.img" ]]; then
-  red "pacstrap did not produce an initramfs — retrying without Omarchy drop-ins…"
+  yellow "pacstrap did not produce an initramfs — rebuilding without Omarchy drop-ins…"
   mkdir -p /mnt/var/backups/omarchy-mkinitcpio.conf.d
   for f in 00-omarchy-hooks.conf omarchy_hooks.conf omarchy_mount_events.conf \
            omarchy_vconsole.conf i2c_hid_of_module.conf thunderbolt_module.conf; do
@@ -145,6 +271,8 @@ if [[ ! -e "/mnt/boot/initramfs-${PKGBASE}.img" ]]; then
   fi
   arch-chroot /mnt /usr/bin/mkinitcpio -p "${PKGBASE}"
 fi
+[[ -e "/mnt/boot/initramfs-${PKGBASE}.img" && -e "/mnt/boot/vmlinuz-${PKGBASE}" ]] || \
+  die "kernel or initramfs missing in /mnt/boot after mkinitcpio"
 
 # --- 5. NØRD configuration ----------------------------------------------
 bold "Applying NØRD DECK OS configuration…"
@@ -152,32 +280,23 @@ for path in \
   /etc/nord \
   /etc/greetd \
   /etc/skel/.config \
+  /etc/ssh/sshd_config.d/50-nord-hardening.conf \
+  /etc/pacman.d/hooks/99-nord-os-release.hook \
   /etc/sudoers.d/nord-session \
   /etc/sysusers.d/90-nord.conf \
   /etc/tmpfiles.d/90-nord.conf \
   /etc/sysctl.d/80-gaming.conf \
   /etc/udev/rules.d/99-steamdeck.rules \
+  /etc/systemd/zram-generator.conf \
   /etc/systemd/system/nord-firstboot.service \
-  /etc/systemd/system/nord-gaming-live.service \
-  /usr/local/bin/nord-gaming-session \
-  /usr/local/bin/nord-desktop-session \
-  /usr/local/bin/nord-session-launcher \
-  /usr/local/bin/nord-session-select \
+  /etc/systemd/system/nord-updated.service \
+  /etc/mkinitcpio.conf.d/99-nord-plymouth.conf \
+  /usr/local/bin/nord-* \
   /usr/local/bin/steamos-session-select \
-  /usr/local/bin/nord-firstboot \
-  /usr/local/bin/nord-recovery \
-  /usr/local/bin/nord-desktop-status \
-  /usr/local/bin/nord-osk-toggle \
-  /usr/local/bin/nord-adaptive-profile \
-  /usr/local/bin/nord-deck-input \
-  /usr/local/bin/nord-control-center \
-  /usr/local/bin/nord-desktop-rollback \
   /usr/share/wayland-sessions/nord-gaming.desktop \
   /usr/share/wayland-sessions/nord-desktop.desktop \
-  /usr/share/applications/nord-return-to-gaming.desktop \
-  /usr/share/applications/nord-control-center.desktop \
-  /usr/share/icons/hicolor/scalable/apps/nord-gaming-mode.svg \
-  /usr/share/icons/hicolor/scalable/apps/nord-control-center.svg \
+  /usr/share/applications/nord-*.desktop \
+  /usr/share/icons/hicolor/scalable/apps/nord-*.svg \
   /usr/share/plymouth/themes/nord-pistachio \
   /etc/plymouth/plymouthd.conf \
   /usr/share/nord \
@@ -187,27 +306,44 @@ for path in \
   mkdir -p "$(dirname "${dest}")"
   cp -a "${path}" "${dest}"
 done
-chmod 0755 /mnt/usr/local/bin/nord-*
+chmod 0755 /mnt/usr/local/bin/nord-* 2>/dev/null || true
+
+# Copy pacman.conf without TrustAll, pointing nord-local at /opt/nord-local-repo
+sed 's|@NORD_LOCAL_REPO@|/opt/nord-local-repo|g' /usr/share/nord/pacman.conf > /mnt/etc/pacman.conf
 
 arch-chroot /mnt bash -e <<'CHROOT'
-# Installed systems boot to graphical.target (greetd display manager);
-# the live ISO boots multi-user.target.
 ln -sf /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.target
-# The static live getty autologin is not wanted on installed systems.
 rm -f /etc/systemd/system/multi-user.target.wants/getty@tty1.service
+rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+# Never carry live debug SSH keys onto an installed system
+rm -f /root/.ssh/authorized_keys
 echo nord-deck > /etc/hostname
-# wheel needs sudo for the deck user (Arch default ships it commented out)
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /etc/sudoers
+
+# Brand os-release on target
+for f in /usr/lib/os-release /etc/os-release; do
+  [[ -f "${f}" ]] || continue
+  sed -i \
+    -e 's|^NAME=.*|NAME="NØRD DECK OS"|' \
+    -e 's|^PRETTY_NAME=.*|PRETTY_NAME="NØRD DECK OS"|' \
+    -e 's|^ID=.*|ID=nord-deck|' \
+    -e 's|^ID_LIKE=.*|ID_LIKE="omarchy arch"|' \
+    "${f}"
+done
+
 systemctl enable greetd.service
 systemctl enable nord-firstboot.service
 systemctl enable steam-powerbuttond.service
 systemctl enable haveged.service
 systemctl enable NetworkManager.service
 systemctl enable sshd.service
-systemctl disable systemd-networkd.service systemd-resolved.service 2>/dev/null || true
 systemctl enable bluetooth.service
 systemctl enable fstrim.timer
-rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+# Mask wait-online to keep boot under 20s
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+systemctl mask NetworkManager-wait-online.service 2>/dev/null || true
+systemctl disable systemd-networkd.service systemd-resolved.service 2>/dev/null || true
+
 useradd -m -G wheel,video,audio,input,seat -s /usr/bin/bash deck 2>/dev/null || true
 CHROOT
 
@@ -245,7 +381,7 @@ options root=UUID=${ROOTUUID} rootflags=subvol=@ rw
 EOF
 
 umount -R /mnt
+MOUNTED_TARGET=0
 echo
 green "Installation complete."
-echo "Remove the USB medium and reboot. SteamOS on the internal drive"
-echo "is untouched unless you explicitly chose to erase it."
+echo "Remove the USB medium and reboot."

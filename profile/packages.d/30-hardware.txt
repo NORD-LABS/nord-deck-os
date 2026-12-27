@@ -1,0 +1,21 @@
+# Steam Deck LCD (Aerith) kernel, firmware, audio, power & hardware layer
+amd-ucode
+linux-cachyos-deckify
+linux-cachyos-deckify-headers
+linux-firmware
+sof-firmware
+alsa-utils
+pipewire
+pipewire-pulse
+pipewire-alsa
+pipewire-jack
+wireplumber
+networkmanager
+bluez
+bluez-utils
+brightnessctl
+power-profiles-daemon
+fwupd
+pciutils
+usbutils
+zram-generator

@@ -1,0 +1,25 @@
+# Gaming Mode, Vulkan/RADV, Steam, Gamescope & handheld gaming ecosystem
+gamescope
+steam
+mangohud
+lib32-mangohud
+gamemode
+lib32-gamemode
+mesa
+lib32-mesa
+vulkan-radeon
+lib32-vulkan-radeon
+vulkan-icd-loader
+lib32-vulkan-icd-loader
+vulkan-tools
+libva
+lib32-libva
+libva-utils
+wine-staging
+winetricks
+lutris
+moonlight-qt
+flatpak
+xorg-xwayland
+fuse2
+zenity

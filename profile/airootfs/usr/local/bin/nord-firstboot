@@ -1,36 +1,138 @@
 #!/usr/bin/env bash
-# NØRD DECK OS — first-boot setup for installed systems.
-# Runs once after installation (network required for the optional parts).
+# NØRD DECK OS — resilient, resumable first-boot setup for installed systems.
+# Tracks each step independently in /var/lib/nord/firstboot.state so partial
+# failures (e.g. offline first boot) resume cleanly on next boot or --retry.
 set -uo pipefail
 
-STAMP=/var/lib/nord/firstboot.done
-[[ -f "${STAMP}" ]] && exit 0
-mkdir -p /var/lib/nord
+STATE_DIR="${NORD_FIRSTBOOT_DIR:-/var/lib/nord}"
+STATE_FILE="${STATE_DIR}/firstboot.state"
+STAMP="${STATE_DIR}/firstboot.done"
+LOG_FILE="${NORD_FIRSTBOOT_LOG:-/var/log/nord-firstboot.log}"
 
-echo "[nord-firstboot] Adding Flathub remote…"
-flatpak remote-add --if-not-exists flathub \
-  https://dl.flathub.org/repo/flathub.flatpakrepo || true
+mkdir -p "${STATE_DIR}"
 
-# ProtonUp-Qt (GE-Proton manager) via Flatpak — the AUR package's
-# python-vdf/python-steam dependency chain is broken upstream (2026-12).
-flatpak install -y --noninteractive flathub net.davidotek.pupgui2 || true
+step_done() {
+  [[ -f "${STATE_FILE}" ]] && grep -qx "$1=done" "${STATE_FILE}"
+}
 
-# Apply the default theme for the deck user (user preference: jade-horse,
-# same as the maintainer's main machine; the custom "nord" theme remains
-# available with: omarchy theme set nord)
-sudo -u deck omarchy theme set jade-horse >/dev/null 2>&1 || true
+mark_step() {
+  local name="$1" status="$2" tmp
+  tmp="$(mktemp)"
+  if [[ -f "${STATE_FILE}" ]]; then
+    grep -v "^${name}=" "${STATE_FILE}" > "${tmp}" || true
+  fi
+  printf '%s=%s\n' "${name}" "${status}" >> "${tmp}"
+  mv "${tmp}" "${STATE_FILE}"
+}
 
-# Decky Loader: official installer, fetched at first boot rather than
-# vendored, so the Deck always gets a release matching its Steam client.
-if [[ ! -x /usr/bin/decky-loader ]] && [[ ! -f /home/deck/homebrew/services/PluginLoader ]]; then
-  echo "[nord-firstboot] Installing Decky Loader (official installer)…"
-  sudo -u deck bash -c '
-    cd /home/deck || exit 0
-    curl -fsSL https://decky.gg/download -o /tmp/decky-install.sh \
-      && chmod +x /tmp/decky-install.sh \
-      && /tmp/decky-install.sh || true
-  ' || true
+if [[ "${1:-}" == "--status" ]]; then
+  echo "Firstboot done stamp: $([[ -f "${STAMP}" ]] && echo yes || echo no)"
+  [[ -f "${STATE_FILE}" ]] && cat "${STATE_FILE}" || echo "(no state yet)"
+  exit 0
 fi
 
-touch "${STAMP}"
-echo "[nord-firstboot] Done."
+if [[ "${1:-}" == "--retry" ]]; then
+  rm -f "${STAMP}"
+fi
+
+[[ -f "${STAMP}" ]] && exit 0
+
+exec >> "${LOG_FILE}" 2>&1
+echo "[nord-firstboot] Starting at $(date -Is)"
+
+# Step 1: Offline-safe OS branding & default Aurora Pistachio theme
+if ! step_done "theme_apply"; then
+  if id deck >/dev/null 2>&1 && command -v omarchy >/dev/null 2>&1; then
+    if sudo -u deck omarchy theme set nord-pistachio >/dev/null 2>&1 || \
+       sudo -u deck omarchy theme set nord >/dev/null 2>&1; then
+      mark_step "theme_apply" "done"
+    else
+      mark_step "theme_apply" "pending"
+    fi
+  else
+    mark_step "theme_apply" "done"
+  fi
+fi
+
+# Wait up to 30s for network before network-dependent steps
+wait_for_network() {
+  for _ in $(seq 1 15); do
+    if ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 || curl -fsS --max-time 3 https://flathub.org >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+NETWORK_OK=0
+if wait_for_network; then
+  NETWORK_OK=1
+else
+  echo "[nord-firstboot] Network unavailable — deferring online steps for next boot."
+fi
+
+FAILURES=0
+
+# Step 2: Flathub remote
+if ! step_done "flathub_remote"; then
+  if (( NETWORK_OK )); then
+    if flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; then
+      mark_step "flathub_remote" "done"
+    else
+      mark_step "flathub_remote" "failed"
+      FAILURES=$((FAILURES + 1))
+    fi
+  else
+    mark_step "flathub_remote" "deferred_offline"
+    FAILURES=$((FAILURES + 1))
+  fi
+fi
+
+# Step 3: ProtonUp-Qt via Flatpak
+if ! step_done "protonup_qt"; then
+  if (( NETWORK_OK )) && step_done "flathub_remote"; then
+    if flatpak install -y --noninteractive flathub net.davidotek.pupgui2; then
+      mark_step "protonup_qt" "done"
+    else
+      mark_step "protonup_qt" "failed"
+      FAILURES=$((FAILURES + 1))
+    fi
+  else
+    mark_step "protonup_qt" "deferred_offline"
+    FAILURES=$((FAILURES + 1))
+  fi
+fi
+
+# Step 4: Decky Loader (official installer)
+if ! step_done "decky_loader"; then
+  if [[ -x /usr/bin/decky-loader || -f /home/deck/homebrew/services/PluginLoader ]]; then
+    mark_step "decky_loader" "done"
+  elif (( NETWORK_OK )); then
+    if sudo -u deck bash -c '
+      cd /home/deck &&
+      tmp_dl="$(mktemp /tmp/decky-install.XXXXXX.sh)" &&
+      trap "rm -f \"${tmp_dl}\"" EXIT &&
+      curl -fsSL https://decky.gg/download -o "${tmp_dl}" &&
+      chmod +x "${tmp_dl}" &&
+      "${tmp_dl}"
+    '; then
+      mark_step "decky_loader" "done"
+    else
+      mark_step "decky_loader" "failed"
+      FAILURES=$((FAILURES + 1))
+    fi
+  else
+    mark_step "decky_loader" "deferred_offline"
+    FAILURES=$((FAILURES + 1))
+  fi
+fi
+
+if (( FAILURES == 0 )); then
+  touch "${STAMP}"
+  echo "[nord-firstboot] All steps completed successfully at $(date -Is)."
+  exit 0
+else
+  echo "[nord-firstboot] ${FAILURES} step(s) incomplete; will resume on next boot or 'sudo nord-firstboot --retry'."
+  exit 1
+fi

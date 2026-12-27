@@ -1,0 +1,22 @@
+# Storage, filesystem, encryption, Secure Boot & recovery tools
+btrfs-progs
+cryptsetup
+ddrescue
+dosfstools
+e2fsprogs
+efibootmgr
+exfatprogs
+gptfdisk
+mkinitcpio
+mtools
+ntfsprogs
+nvme-cli
+parted
+smartmontools
+snapper
+testdisk
+tpm2-tools
+tpm2-tss
+sbctl
+sbsigntools
+age

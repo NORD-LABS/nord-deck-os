@@ -1,46 +1,171 @@
 #!/usr/bin/env bash
-# NØRD DECK OS — recovery menu for the live environment.
+# NØRD DECK OS — Btrfs, ESP & Secure Boot recovery toolkit.
+# Supports both interactive live-USB menu and non-interactive CLI flags for testing.
 set -euo pipefail
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+red()    { printf '\033[31m%s\033[0m\n' "$*"; }
+green()  { printf '\033[32m%s\033[0m\n' "$*"; }
+yellow() { printf '\033[33m%s\033[0m\n' "$*"; }
+bold()   { printf '\033[1m%s\033[0m\n' "$*"; }
+
+BTRFS_TOP="/mnt/nord-btrfs-top"
+TARGET_MNT="/mnt/nord-target"
+
+detect_nord_root() {
+  blkid -L nord-root 2>/dev/null || true
+}
+
+detect_nord_esp() {
+  blkid -L NORDEFI 2>/dev/null || true
+}
+
+cleanup_mounts() {
+  umount -R "${TARGET_MNT}" 2>/dev/null || true
+  umount "${BTRFS_TOP}" 2>/dev/null || true
+}
+
+ensure_top_mounted() {
+  local rootdev="${1:-}"
+  if [[ -z "${rootdev}" ]]; then
+    rootdev="$(detect_nord_root)"
+  fi
+  if [[ -z "${rootdev}" ]]; then
+    lsblk -o NAME,PATH,SIZE,FSTYPE,LABEL
+    read -rp "Btrfs root partition (e.g. /dev/nvme0n1p2): " rootdev
+  fi
+  rootdev="$(readlink -f "${rootdev}" 2>/dev/null || true)"
+  [[ -b "${rootdev}" ]] || { red "Not a block device: ${rootdev}"; return 1; }
+  mkdir -p "${BTRFS_TOP}"
+  if ! mountpoint -q "${BTRFS_TOP}"; then
+    mount -o subvolid=5 "${rootdev}" "${BTRFS_TOP}"
+  fi
+  echo "${rootdev}"
+}
+
+list_snapshots() {
+  local top="$1"
+  echo "Available Btrfs snapshots under ${top}:"
+  find "${top}/@snapshots" -maxdepth 2 -mindepth 1 -type d 2>/dev/null | sort || true
+  find "${top}" -maxdepth 1 -mindepth 1 -type d \( -name '@pre-update-*' -o -name '@broken-*' -o -name '@recovery-*' \) 2>/dev/null | sort || true
+}
+
+# Atomic Btrfs root rollback: moves current @ to @broken-<ts> and snapshots chosen snapshot to @
+rollback_btrfs_subvol() {
+  local top="$1" snap_rel="$2" dry_run="${3:-0}" ts snap_path backup_name
+  snap_path="${top}/${snap_rel#/}"
+  [[ -d "${snap_path}" ]] || { red "Snapshot not found: ${snap_path}"; return 1; }
+  [[ -d "${top}/@" ]] || { red "Active root subvolume @ not found under ${top}"; return 1; }
+
+  ts="$(date +%Y%m%d-%H%M%S)"
+  backup_name="@broken-${ts}"
+
+  echo "Rollback plan:"
+  echo "  1. Move current root : ${top}/@ -> ${top}/${backup_name}"
+  echo "  2. Restore snapshot  : ${snap_path} -> ${top}/@ (writable)"
+  echo "  3. Preserve @home    : untouched"
+
+  if (( dry_run )); then
+    green "[DRY-RUN] Btrfs rollback plan verified."
+    return 0
+  fi
+
+  mv "${top}/@" "${top}/${backup_name}"
+  if ! btrfs subvolume snapshot "${snap_path}" "${top}/@"; then
+    red "Snapshot creation failed — restoring original @!"
+    mv "${top}/${backup_name}" "${top}/@"
+    return 1
+  fi
+  green "Rolled back @ to ${snap_rel}. Previous root preserved at ${backup_name}."
+}
+
+restore_esp_backup() {
+  local esp_dev="$1" backup_archive="$2"
+  [[ -b "${esp_dev}" ]] || { red "ESP device not found: ${esp_dev}"; return 1; }
+  [[ -f "${backup_archive}" ]] || { red "ESP backup archive not found: ${backup_archive}"; return 1; }
+  local esp_mnt
+  esp_mnt="$(mktemp -d /tmp/nord-esp.XXXXXX)"
+  trap 'umount "${esp_mnt}" 2>/dev/null || true; rmdir "${esp_mnt}" 2>/dev/null || true' RETURN
+  mount "${esp_dev}" "${esp_mnt}"
+  tar --zstd -xpf "${backup_archive}" -C "${esp_mnt}"
+  sync
+  green "ESP restored from ${backup_archive}."
+}
+
+# Non-interactive CLI mode (also used by automated tests)
+if [[ "${1:-}" == "--dry-run-rollback" ]]; then
+  shift
+  rollback_btrfs_subvol "${1:?top_dir}" "${2:?snap_rel}" 1
+  exit 0
+fi
+
+trap cleanup_mounts EXIT
 
 while true; do
   echo
-  bold "NØRD DECK OS — recovery"
-  echo "1) List block devices"
-  echo "2) Mount a NORD install and chroot into it"
-  echo "3) Reinstall systemd-boot into a mounted install (/mnt)"
-  echo "4) Roll back to a btrfs snapshot (snapper)"
-  echo "5) Backup /home of a mounted install to external media"
-  echo "6) Memory test (reboot into Memtest86+)"
+  bold "NØRD DECK OS — Btrfs & Boot Recovery"
+  echo "  Detected root: $(detect_nord_root || echo 'none') | ESP: $(detect_nord_esp || echo 'none')"
+  echo "1) List block devices & filesystems"
+  echo "2) Mount NØRD install and enter chroot"
+  echo "3) List Btrfs snapshots"
+  echo "4) Atomic Btrfs root rollback (@ -> @broken, restore snapshot)"
+  echo "5) Restore ESP backup from /var/lib/nord-update/esp-backups"
+  echo "6) Reinstall systemd-boot & verify Secure Boot signatures"
+  echo "7) Backup /home to external media"
   echo "0) Exit"
   read -rp "> " choice
   case "${choice}" in
-    1) lsblk -o NAME,PATH,MODEL,SIZE,FSTYPE,MOUNTPOINTS ;;
+    1) lsblk -o NAME,PATH,MODEL,SIZE,FSTYPE,LABEL,MOUNTPOINTS ;;
     2)
-      lsblk -o NAME,SIZE,FSTYPE
-      read -rp "Root partition (e.g. /dev/mmcblk0p2): " rootdev
-      [[ -b "${rootdev}" ]] || { echo "not a device"; continue; }
-      mount -o subvol=@ "${rootdev}" /mnt || continue
-      read -rp "ESP partition (e.g. /dev/mmcblk0p1, empty to skip): " esp
-      [[ -n "${esp}" ]] && mount "${esp}" /mnt/boot
-      echo "Entering chroot — type 'exit' to return."
-      arch-chroot /mnt /usr/bin/bash || true
-      umount -R /mnt || true
+      rootdev="$(ensure_top_mounted)" || continue
+      espdev="$(detect_nord_esp)"
+      mkdir -p "${TARGET_MNT}"
+      mount -o subvol=@ "${rootdev}" "${TARGET_MNT}"
+      mount -o subvol=@home "${rootdev}" "${TARGET_MNT}/home" 2>/dev/null || true
+      [[ -n "${espdev}" ]] && mount "${espdev}" "${TARGET_MNT}/boot"
+      echo "Entering chroot at ${TARGET_MNT} — type 'exit' to return."
+      arch-chroot "${TARGET_MNT}" /usr/bin/bash || true
+      umount -R "${TARGET_MNT}" || true
       ;;
     3)
-      arch-chroot /mnt bootctl install \
-        && echo "systemd-boot reinstalled." || echo "mount the install first (option 2)."
+      ensure_top_mounted >/dev/null || continue
+      list_snapshots "${BTRFS_TOP}"
       ;;
     4)
-      btrfs subvolume list /mnt 2>/dev/null || echo "mount the install first (option 2)."
+      ensure_top_mounted >/dev/null || continue
+      list_snapshots "${BTRFS_TOP}"
+      read -rp "Snapshot path relative to ${BTRFS_TOP} (e.g. @snapshots/pre-update-20261227): " rel
+      [[ -n "${rel}" ]] || continue
+      read -rp "Confirm atomic rollback of @ to ${rel}? [y/N] " ans
+      if [[ "${ans}" =~ ^[yY]$ ]]; then
+        rollback_btrfs_subvol "${BTRFS_TOP}" "${rel}" 0 || true
+      fi
       ;;
     5)
-      read -rp "Destination directory on external media: " dest
-      [[ -d "${dest}" ]] || { echo "no such directory"; continue; }
-      rsync -aAXHv --info=progress2 /mnt/home/ "${dest}/nord-home-backup/"
+      ensure_top_mounted >/dev/null || continue
+      espdev="$(detect_nord_esp)"
+      echo "Available ESP backups:"
+      ls -lh "${BTRFS_TOP}/@/var/lib/nord-update/esp-backups/"*.tar.zst 2>/dev/null || echo "  (none found)"
+      read -rp "Full path to ESP backup archive: " arch
+      [[ -n "${arch}" ]] && restore_esp_backup "${espdev}" "${arch}" || true
       ;;
-    6) reboot ;;
+    6)
+      rootdev="$(ensure_top_mounted)" || continue
+      espdev="$(detect_nord_esp)"
+      mkdir -p "${TARGET_MNT}"
+      mount -o subvol=@ "${rootdev}" "${TARGET_MNT}"
+      [[ -n "${espdev}" ]] && mount "${espdev}" "${TARGET_MNT}/boot"
+      arch-chroot "${TARGET_MNT}" bootctl install && green "systemd-boot reinstalled."
+      if arch-chroot "${TARGET_MNT}" command -v sbctl >/dev/null 2>&1; then
+        arch-chroot "${TARGET_MNT}" sbctl verify || yellow "Review unsigned EFI binaries above."
+      fi
+      umount -R "${TARGET_MNT}" || true
+      ;;
+    7)
+      rootdev="$(ensure_top_mounted)" || continue
+      read -rp "Destination directory on external media: " dest
+      [[ -d "${dest}" ]] || { red "No such directory: ${dest}"; continue; }
+      rsync -aAXHv --info=progress2 "${BTRFS_TOP}/@home/" "${dest}/nord-home-backup/"
+      ;;
     0) exit 0 ;;
   esac
 done

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the packages we maintain (packages/*/PKGBUILD) into local-repo/
-# and regenerate the repo database. Used by CI and scripts/build.sh.
+# and regenerate the repo database. Signs packages + DB when NORD_GPG_KEY_ID is set.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,11 +11,14 @@ for pkgbuild in "${REPO_DIR}"/packages/*/PKGBUILD; do
   dir="$(dirname "${pkgbuild}")"
   echo "==> Building $(basename "${dir}")"
   (cd "${dir}" && makepkg -srcf --noconfirm)
-  find "${dir}" -maxdepth 1 -name '*.pkg.tar.*' -not -name '*debug*' \
+  find "${dir}" -maxdepth 1 -name '*.pkg.tar.*' -not -name '*debug*' -not -name '*.sig' \
     -exec cp -f {} "${OUT}/" \;
 done
 
-if compgen -G "${OUT}/*.pkg.tar.*" > /dev/null; then
+if [[ -n "${NORD_GPG_KEY_ID:-}" ]]; then
+  "${REPO_DIR}/scripts/sign-repo.sh" "${OUT}"
+elif compgen -G "${OUT}/*.pkg.tar.*" > /dev/null; then
+  echo "WARNING: NORD_GPG_KEY_ID not set — building unsigned local-repo (dev only, not for public release)." >&2
   (cd "${OUT}" && repo-add nord-local.db.tar.zst ./*.pkg.tar.*)
 fi
 

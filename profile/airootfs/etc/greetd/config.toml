@@ -1,15 +1,10 @@
 # NØRD DECK OS greeter configuration
-# Boots straight into the selected session (Gaming Mode by default).
-# Logging out of a session drops into tuigreet, where either session
-# can be picked manually.
+# Console-native autologin: always launches the selected session
+# (Gaming Mode or Desktop Mode) without dropping into a text password prompt.
 
 [terminal]
 vt = 1
 
-[initial_session]
+[default_session]
 command = "/usr/local/bin/nord-session-launcher"
 user = "deck"
-
-[default_session]
-command = "tuigreet --time --remember --remember-user-session --sessions /usr/share/wayland-sessions"
-user = "greeter"
