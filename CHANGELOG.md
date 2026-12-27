@@ -1,6 +1,16 @@
 # Changelog — NØRD DECK OS
 
-## [0.3.0-alpha.1] — Project Sentinel (2026-12-27)
+## [0.3.0-alpha.1] — Project Sentinel, Aegis & Launch (2026-12-27)
+
+### Project Launch — Final P0 Gates & Production Signing (PR #9–#11)
+- **Project Crucible UEFI (`tests/test-crucible-uefi-boot.sh`)**: Real 3-boot QEMU + OVMF + `systemd-boot` validation directly from a single GPT virtual disk's FAT32 ESP and Btrfs root (`@`/`@home`/`@snapshots`) with zero `-kernel`/`-initrd` bypass and zero Pacman mocks.
+- **Full Multichannel Repository Preservation**: `nord-update-release.yml` preserves complete sibling channel repositories (Pacman DBs, `.sig`, packages, manifests) with a pre-promotion integrity gate and automated 5-step multichannel CI test (`tests/test-multichannel-publish.sh`).
+- **Strict Post-Boot Health Check**: `nord-updated` persists `pre_reboot_boot_id` and `expected_version`; refuses `COMPLETED` and preserves `transaction.json` in the same boot session (`T01a`/`T01b`, 25/25 adversarial scenarios).
+- **Production GPG Keyring (`nord-keyring`)**: Published NØRD LABS production Ed25519 public key (`B4B9 8F51 D5B2 0E16 2D8A 9A32 4BCF AAFD 8B3F 8D69`, signing subkey `FE2A 9012 138C 1C87 3812 FA15 CB55 A2EB 85F7 48AF`, expires `2028-12-26`) and configured CI signing secret `NORD_GPG_PRIVATE_KEY`.
+
+### Project Aegis — NØRD Update 2.0, Manifest V2 & 7 Real Packages (PR #7–#8)
+- Upgraded `nord-updated` to an 18-state transactional daemon with durable `fsync` journaling, coupled staging-to-`pacman -U` installation (zero TOCTOU), monotonic `release_seq` anti-replay, deterministic Aegis Recovery Engine, and post-boot health check service.
+- Added 7 conflict-free Arch `PKGBUILD`s (`nord-aurora`, `nord-core`, `nord-deck-os-release`, `nord-keyring`, `nord-recovery`, `nord-update`, `nord-velocity`) verified at 74 files / 0 conflicts via `scripts/build-nord-packages.sh`.
 
 ### Phase 1–4 — NØRD Update Hardening, Signed Release Infra, Transactional Recovery & Red Team (PR #5)
 - Resolved all 8 independent security audit findings in `nord-updated` / `nord-update`:
