@@ -225,11 +225,17 @@ build_boot_initrd() {
   # Copy required kernel modules + dep maps for virtio_blk, btrfs & vfat
   mkdir -p "${d}/usr/lib/modules/${kver}"
   cp -a "/usr/lib/modules/${kver}"/modules.* "${d}/usr/lib/modules/${kver}/" 2>/dev/null || true
-  for m in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_blk btrfs raid6_pq xor zstd_compress xxhash libcrc32c crc32c_generic fat vfat nls_cp437 nls_iso8859_1; do
+  for m in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_blk btrfs raid6_pq xor zstd_compress xxhash libcrc32c crc32c_generic fat vfat nls_cp437 nls_iso8859_1 nls_ascii nls_utf8; do
     mp="$(modinfo -k "${kver}" -n "${m}" 2>/dev/null || true)"
     if [[ -n "${mp}" && -f "${mp}" ]]; then
       mkdir -p "${d}$(dirname "${mp}")"
       cp -nL "${mp}" "${d}${mp}" 2>/dev/null || true
+    fi
+  done
+  for subdir in kernel/fs/fat kernel/fs/nls; do
+    if [[ -d "/usr/lib/modules/${kver}/${subdir}" ]]; then
+      mkdir -p "${d}/usr/lib/modules/${kver}/${subdir}"
+      cp -a "/usr/lib/modules/${kver}/${subdir}/." "${d}/usr/lib/modules/${kver}/${subdir}/"
     fi
   done
   ln -sfn usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
