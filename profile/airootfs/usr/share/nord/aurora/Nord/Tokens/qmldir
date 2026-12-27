@@ -1,0 +1,2 @@
+module Nord.Tokens
+singleton NordTokens 1.0 NordTokens.qml

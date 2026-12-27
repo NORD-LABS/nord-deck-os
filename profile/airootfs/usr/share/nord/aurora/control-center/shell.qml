@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import "../tokens"
-import "../components"
+import Nord.Tokens
+import Nord.Components
 
 // NØRD Control Center — AURORA 2.0 (Pistachio & Aurora Classic)
 // Modular native Qt 6 / QML / Quickshell settings hub with full controller nav,

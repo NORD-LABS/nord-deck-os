@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 # NØRD Update — launch native Qt 6 / QML update manager.
 set -euo pipefail
+export QML_IMPORT_PATH="/usr/share/nord/aurora${QML_IMPORT_PATH:+:${QML_IMPORT_PATH}}"
 exec quickshell -p /usr/share/nord/aurora/apps/update/shell.qml "$@"

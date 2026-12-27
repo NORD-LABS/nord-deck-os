@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 # NØRD DESKTOP — launch native Quickshell NØRD Control Center.
 set -euo pipefail
+export QML_IMPORT_PATH="/usr/share/nord/aurora${QML_IMPORT_PATH:+:${QML_IMPORT_PATH}}"
 exec quickshell -p /usr/share/nord/aurora/control-center/shell.qml "$@"

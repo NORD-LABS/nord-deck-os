@@ -1,4 +1,3 @@
-module NordComponents
 NordButton 1.0 NordButton.qml
 NordToggleRow 1.0 NordToggleRow.qml
 NordSlider 1.0 NordSlider.qml

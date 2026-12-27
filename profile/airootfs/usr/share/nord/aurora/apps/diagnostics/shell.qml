@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import "../../tokens"
-import "../../components"
+import Nord.Tokens
+import Nord.Components
 
 // NØRD Diagnostics — Hardware Health, Secure Boot, Services & Bug Report Exporter (Aurora 2.0)
 ShellRoot {
