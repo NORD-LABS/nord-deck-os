@@ -49,6 +49,7 @@ pkgrel=1
 pkgdesc="NORD DECK OS Crucible test release ${ver_json}"
 arch=('any')
 license=('GPL-3.0-or-later')
+options=('!debug')
 package() {
   install -dm0755 "\${pkgdir}/etc/nord"
   cat > "\${pkgdir}/etc/nord/os-release.json" <<JSON
