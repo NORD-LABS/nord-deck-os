@@ -5,9 +5,11 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${REPO_DIR}/profile"
-WORK="${REPO_DIR}/work"
-OUT="${REPO_DIR}/out"
+WORK="${NORD_WORK_DIR:-${REPO_DIR}/work}"
+OUT="${NORD_OUT_DIR:-${REPO_DIR}/out}"
 LOG_DIR="${REPO_DIR}/logs"
+SUDO=""
+(( EUID != 0 )) && SUDO="sudo"
 
 CLEAN=0
 DEV_UNSIGNED=0
@@ -25,22 +27,22 @@ LOG="${LOG_DIR}/build-$(date +%Y%m%d-%H%M%S).log"
 # Reproducible build timestamp from git commit
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${REPO_DIR}" log -1 --format=%ct 2>/dev/null || date +%s)}"
 GIT_COMMIT="$(git -C "${REPO_DIR}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
-GIT_DIRTY="$(git -C "${REPO_DIR}" diff --quiet 2>/dev/null && echo false || echo true)"
+GIT_DIRTY="$(git -C "${REPO_DIR}" diff --quiet 2>/dev/null && echo False || echo True)"
 
 # Verify packages.d is in sync with packages.x86_64 & packages-target.x86_64
 "${REPO_DIR}/scripts/sync-packages.sh" --check
 
 if (( CLEAN )); then
   echo "Removing work dir…"
-  sudo rm -rf "${WORK}"
+  ${SUDO} rm -rf "${WORK}"
 fi
 
 if [[ -e "${WORK}/base._make_pacman_conf" ]]; then
   echo "Cached archiso configuration found. Rebuild with scripts/build.sh --clean." >&2
   exit 1
 fi
-if ! pacman -Q omarchy-keyring >/dev/null; then
-  echo "Build requires a trusted omarchy-keyring package on the host." >&2
+if [[ ! -f /usr/share/pacman/keyrings/omarchy.gpg ]] && ! pacman -Q omarchy-keyring >/dev/null 2>&1; then
+  echo "Build requires a trusted omarchy-keyring on the host/container." >&2
   exit 1
 fi
 
@@ -60,7 +62,8 @@ fi
 mkdir -p "${PROFILE}/airootfs/usr/share/nord/docs" "${PROFILE}/airootfs/usr/share/nord/secure-boot"
 cp -f "${REPO_DIR}/profile/packages.x86_64" "${PROFILE}/airootfs/usr/share/nord/packages.x86_64"
 cp -f "${REPO_DIR}/profile/packages-target.x86_64" "${PROFILE}/airootfs/usr/share/nord/packages-target.x86_64"
-cp -f "${REPO_DIR}/profile/pacman.conf" "${PROFILE}/airootfs/usr/share/nord/pacman.conf"
+sed "s|@NORD_LOCAL_REPO@|/opt/nord-local-repo|g" \
+  "${REPO_DIR}/profile/pacman.conf" > "${PROFILE}/airootfs/usr/share/nord/pacman.conf"
 if compgen -G "${REPO_DIR}/docs/*.md" > /dev/null; then
   cp -f "${REPO_DIR}/docs/"*.md "${PROFILE}/airootfs/usr/share/nord/docs/"
 fi
@@ -80,8 +83,8 @@ fi
 echo "Building NØRD DECK OS (commit ${GIT_COMMIT}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}) — logging to ${LOG}"
 echo "Started: $(date -Is)" | tee "${LOG}"
 
-sudo bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" "${REPO_DIR}" "${DEV_UNSIGNED}" "${SOURCE_DATE_EPOCH}" <<'BUILD' 2>&1 | tee -a "${LOG}"
-WORK="$1"; OUT="$2"; PROFILE="$3"; REPO_DIR="$4"; DEV_UNSIGNED="$5"; export SOURCE_DATE_EPOCH="$6"
+${SUDO} bash -euo pipefail -s -- "${WORK}" "${OUT}" "${PROFILE}" "${REPO_DIR}" "${DEV_UNSIGNED}" "${SOURCE_DATE_EPOCH}" "${NORD_ISO_VERSION:-}" <<'BUILD' 2>&1 | tee -a "${LOG}"
+WORK="$1"; OUT="$2"; PROFILE="$3"; REPO_DIR="$4"; DEV_UNSIGNED="$5"; export SOURCE_DATE_EPOCH="$6"; export NORD_ISO_VERSION="$7"
 tmp=$(mktemp -d /tmp/nord-archiso.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 
@@ -93,27 +96,25 @@ if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
 fi
 
 # Stage a self-contained offline repository for nord-install (with nord-offline.db.tar.zst)
-CACHE_SRC=/var/cache/pacman/pkg
+CACHE_SRC="${NORD_PKG_CACHE_SRC:-/var/cache/pacman/pkg}"
 CACHE_DST="${PROFILE}/airootfs/opt/pkg-cache"
 if [[ -d "${CACHE_SRC}" ]]; then
-  echo "Staging offline package repository…"
+  echo "Staging self-contained offline package repository from ${CACHE_SRC}…"
+  rm -rf "${CACHE_DST}"
   mkdir -p "${CACHE_DST}"
-  mapfile -t PKGLIST < <(grep -vE '^\s*(#|$)' "${PROFILE}/packages-target.x86_64")
-  mkdir -p "$tmp/pacdb"
-  cp -a /var/lib/pacman/sync "$tmp/pacdb/" 2>/dev/null || true
+  shopt -s nullglob
   staged=0
-  for p in "${PKGLIST[@]}"; do
-    while IFS= read -r nv; do
-      [[ -n "${nv}" ]] || continue
-      f="$(ls "${CACHE_SRC}/${nv}"-*.pkg.tar.zst 2>/dev/null | tail -1 || true)"
-      if [[ -n "${f}" ]]; then
-        ln -f "${f}" "${CACHE_DST}/" 2>/dev/null || cp -n "${f}" "${CACHE_DST}/"
-        staged=$((staged + 1))
-      fi
-    done < <(pacman -Sp --dbpath "$tmp/pacdb" --print-format '%n-%v' "$p" 2>/dev/null)
+  pkgs=()
+  for f in "${CACHE_SRC}"/*.pkg.tar.zst "${CACHE_SRC}"/*.pkg.tar.xz; do
+    [[ "${f}" == *.sig ]] && continue
+    bn="$(basename "${f}")"
+    ln -f "${f}" "${CACHE_DST}/${bn}" 2>/dev/null || cp -f "${f}" "${CACHE_DST}/${bn}"
+    [[ -f "${f}.sig" ]] && (ln -f "${f}.sig" "${CACHE_DST}/${bn}.sig" 2>/dev/null || cp -f "${f}.sig" "${CACHE_DST}/${bn}.sig")
+    pkgs+=("./${bn}")
+    staged=$((staged + 1))
   done
-  if compgen -G "${CACHE_DST}/*.pkg.tar.zst" > /dev/null; then
-    (cd "${CACHE_DST}" && rm -f nord-offline.db* nord-offline.files* && repo-add nord-offline.db.tar.zst ./*.pkg.tar.zst)
+  if (( staged > 0 )); then
+    (cd "${CACHE_DST}" && rm -f nord-offline.db* nord-offline.files* && repo-add nord-offline.db.tar.zst "${pkgs[@]}")
   fi
   echo "Staged ${staged} packages + offline repo DB into ${CACHE_DST}"
 fi
