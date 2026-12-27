@@ -88,6 +88,16 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def read_boot_id():
+    mock_bid = _env_sandbox("NORD_UPDATE_BOOT_ID")
+    if mock_bid:
+        return mock_bid.strip()
+    p = pathlib.Path("/proc/sys/kernel/random/boot_id")
+    if p.is_file():
+        return p.read_text(encoding="utf-8").strip()
+    return "unknown-boot-id"
+
+
 def parse_utc(ts):
     return datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
 
@@ -240,6 +250,9 @@ def load_state():
         "manifest_verified": False,
         "reboot_required": False,
         "interrupted_transaction": False,
+        "pre_reboot_boot_id": None,
+        "confirmed_boot_id": None,
+        "expected_version": None,
         "health_check_passed": None,
         "last_check_utc": None,
         "last_error": None,
@@ -995,7 +1008,10 @@ def op_apply(force_battery=False, allow_downgrade=False):
         # Persist monotonic release_seq ONLY after verified install
         write_last_release_seq(manifest["release_seq"])
 
+        boot_id_now = read_boot_id()
         journal["phase"] = "REBOOT_REQUIRED"
+        journal["pre_reboot_boot_id"] = boot_id_now
+        journal["expected_version"] = manifest["version"]
         journal["last_verified_step"] = "system_verified"
         write_tx_journal(journal)
 
@@ -1004,6 +1020,8 @@ def op_apply(force_battery=False, allow_downgrade=False):
             progress_pct=100,
             reboot_required=True,
             interrupted_transaction=False,
+            pre_reboot_boot_id=boot_id_now,
+            expected_version=manifest["version"],
             current_version=read_os_meta().get("version", manifest["version"]),
             release_seq=manifest["release_seq"],
             secure_boot_status=sb_after["status"],
@@ -1094,11 +1112,25 @@ def op_recover():
 
 
 def op_health_check(boot_mode=False):
-    """Post-Boot Health Check (Phase 9): transitions BOOT_PENDING/REBOOT_REQUIRED -> COMPLETED or ROLLBACK_REQUIRED."""
+    """Post-Boot Health Check (Project Launch P0-3 hardened).
+
+    NEVER confirms a pending update in the same boot session (pre_reboot_boot_id == current_boot_id).
+    Keeps transaction.json on disk until a genuine reboot with a new boot_id is confirmed.
+    """
     checks = {}
     failed = []
+    cur = load_state()
+    tx = read_tx_journal()
+    current_boot_id = read_boot_id()
+    pre_boot_id = (tx.get("pre_reboot_boot_id") if tx else None) or cur.get("pre_reboot_boot_id")
+    pending_reboot = (
+        cur.get("status") in ("REBOOT_REQUIRED", "BOOT_PENDING")
+        or (tx is not None and tx.get("phase") == "REBOOT_REQUIRED")
+    )
 
     checks["kernel"] = run_cmd(["uname", "-r"]).stdout.strip() or "unknown"
+    checks["current_boot_id"] = current_boot_id
+    checks["pre_reboot_boot_id"] = pre_boot_id
     checks["pacman_lock_clear"] = not check_pacman_lock()["locked"]
     if not checks["pacman_lock_clear"]:
         failed.append("pacman_db_locked")
@@ -1106,6 +1138,14 @@ def op_health_check(boot_mode=False):
     checks["os_release_valid"] = OS_RELEASE_JSON.is_file()
     if not checks["os_release_valid"]:
         failed.append("os_release_missing")
+
+    expected_ver = (tx.get("expected_version") if tx else None) or cur.get("expected_version")
+    actual_ver = read_os_meta().get("version")
+    checks["installed_version"] = actual_ver
+    if expected_ver:
+        checks["expected_version"] = expected_ver
+        if actual_ver != expected_ver:
+            failed.append(f"version_mismatch_{actual_ver}_vs_{expected_ver}")
 
     sb = verify_secure_boot(phase="post")
     checks["secure_boot"] = sb["status"]
@@ -1116,7 +1156,6 @@ def op_health_check(boot_mode=False):
     if not checks["boot_dir_present"]:
         failed.append("boot_dir_missing")
 
-    # Check critical services when running on a real systemd host (not sandbox)
     if not TEST_SANDBOX and shutil.which("systemctl"):
         svcs = {}
         for s in ("nord-updated.service", "NetworkManager.service"):
@@ -1126,17 +1165,45 @@ def op_health_check(boot_mode=False):
                 failed.append(f"service_{s}_{st_s}")
         checks["services"] = svcs
 
-    healthy = len(failed) == 0
-    cur = load_state()
-    if boot_mode or cur.get("status") in ("REBOOT_REQUIRED", "BOOT_PENDING"):
-        set_state("HEALTH_CHECK")
-        if healthy:
-            clear_tx_journal()
-            set_state("COMPLETED", reboot_required=False, health_check_passed=True, last_error=None)
-        else:
-            set_state("ROLLBACK_REQUIRED", health_check_passed=False, last_error=f"Health check failed: {', '.join(failed)}")
+    # STRICT REBOOT GATE: Refuse to confirm COMPLETED if boot_id has not changed!
+    if pending_reboot:
+        if not pre_boot_id or current_boot_id == pre_boot_id:
+            result = {
+                "healthy": False,
+                "reboot_confirmed": False,
+                "reason": "Same boot session detected — system has not rebooted since update; transaction journal preserved.",
+                "failed": failed + ["reboot_not_performed"],
+                "checks": checks,
+                "timestamp_utc": now_utc(),
+            }
+            log_event("warn", "health_check_refused_same_boot", result)
+            return result
 
-    result = {"healthy": healthy, "failed": failed, "checks": checks, "timestamp_utc": now_utc()}
+        set_state("HEALTH_CHECK")
+        if len(failed) == 0:
+            clear_tx_journal()
+            set_state(
+                "COMPLETED",
+                reboot_required=False,
+                confirmed_boot_id=current_boot_id,
+                health_check_passed=True,
+                last_error=None,
+            )
+        else:
+            set_state(
+                "ROLLBACK_REQUIRED",
+                health_check_passed=False,
+                last_error=f"Post-boot health check failed: {', '.join(failed)}",
+            )
+
+    healthy = len(failed) == 0
+    result = {
+        "healthy": healthy,
+        "reboot_confirmed": (not pending_reboot) or (current_boot_id != pre_boot_id),
+        "failed": failed,
+        "checks": checks,
+        "timestamp_utc": now_utc(),
+    }
     log_event("info" if healthy else "error", "health_check", result)
     return result
 
