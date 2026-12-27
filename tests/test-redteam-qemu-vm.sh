@@ -238,7 +238,7 @@ build_boot_initrd() {
       cp -a "/usr/lib/modules/${kver}/${subdir}/." "${d}/usr/lib/modules/${kver}/${subdir}/"
     fi
   done
-  ln -sfn usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
+  ln -sfn /usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
 
   cat > "${d}/init" <<'INIT'
 #!/bin/sh
@@ -246,7 +246,7 @@ export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
-for m in virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1; do
+for m in virtio_pci virtio_blk btrfs fat nls_cp437 nls_iso8859_1 nls_ascii nls_utf8 vfat; do
   modprobe "$m" 2>/dev/null || true
 done
 sleep 1
