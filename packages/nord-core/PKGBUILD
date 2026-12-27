@@ -1,0 +1,17 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-core
+pkgver=0.3.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS core hardware backends, adaptive profiles, preferences, and controller input"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python' 'jq' 'brightnessctl' 'power-profiles-daemon' 'python-evdev')
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle; do
+    install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
+  done
+}

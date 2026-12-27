@@ -1,0 +1,20 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-keyring
+pkgver=0.3.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS GPG public keyring for Pacman and NØRD Update manifest verification"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('pacman' 'gnupg')
+source=()
+
+package() {
+  local kr="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs/usr/share/pacman/keyrings"
+  install -dm0755 "${pkgdir}/usr/share/pacman/keyrings"
+  for f in nord.gpg nord-trusted nord-revoked; do
+    if [[ -f "${kr}/${f}" ]]; then
+      install -Dm0644 "${kr}/${f}" "${pkgdir}/usr/share/pacman/keyrings/${f}"
+    fi
+  done
+}

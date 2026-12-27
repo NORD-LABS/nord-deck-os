@@ -1,0 +1,27 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-aurora
+pkgver=0.3.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS Aurora 2.0 Pistachio design system, shared QML modules, Control Center & Ecosystem apps"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('quickshell' 'qt6-declarative' 'qt6-wayland' 'nord-core')
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -dm0755 "${pkgdir}/usr/share/nord/aurora"
+  cp -a "${root}/usr/share/nord/aurora/." "${pkgdir}/usr/share/nord/aurora/"
+  for bin in nord-control-center nord-welcome nord-store nord-performance nord-connect nord-storage nord-diagnostics; do
+    install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
+  done
+  for app in control-center welcome store performance connect storage diagnostics return-to-gaming; do
+    [[ -f "${root}/usr/share/applications/nord-${app}.desktop" ]] && \
+      install -Dm0644 "${root}/usr/share/applications/nord-${app}.desktop" "${pkgdir}/usr/share/applications/nord-${app}.desktop"
+  done
+  for ic in control-center gaming-mode welcome store performance connect storage diagnostics; do
+    [[ -f "${root}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg" ]] && \
+      install -Dm0644 "${root}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg"
+  done
+}
