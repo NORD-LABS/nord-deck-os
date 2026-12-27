@@ -52,7 +52,7 @@ done
 [[ -n "${SDBOOT_SRC}" ]] || blocked "systemd-bootx64.efi not found"
 
 BUSYBOX=""
-for p in /usr/lib/initcpio/busybox /usr/bin/busybox /bin/busybox; do
+for p in /usr/bin/busybox /bin/busybox /usr/lib/initcpio/busybox; do
   [[ -x "${p}" ]] && { BUSYBOX="${p}"; break; }
 done
 [[ -n "${BUSYBOX}" ]] || blocked "busybox not found"
@@ -189,10 +189,10 @@ build_guest_initrd() {
   }
 
   copy_with_libs "${BUSYBOX}" bin
-  for applet in sh mkdir cat ls echo sleep poweroff insmod; do
+  for applet in sh mkdir cat ls echo sleep poweroff; do
     ln -sf busybox "${d}/bin/${applet}"
   done
-  for util in mount umount modprobe; do
+  for util in mount umount modprobe insmod; do
     copy_with_libs "$(command -v "${util}")" bin
   done
 
