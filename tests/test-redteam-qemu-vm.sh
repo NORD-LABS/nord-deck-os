@@ -200,21 +200,43 @@ build_boot_initrd() {
   local ir="${TMP}/crucible-initrd.img"
   local kver
   kver="$(basename "$(ls -d /usr/lib/modules/*/ | head -n1)")"
-  cat > "${TMP}/crucible-mkinitcpio.conf" <<'MKEOF'
-MODULES=(virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1)
-BINARIES=(busybox)
-HOOKS=(base modconf)
-COMPRESSION="cat"
-MKEOF
-  mkinitcpio -k "${kver}" -c "${TMP}/crucible-mkinitcpio.conf" -g "${ir}.base" >/dev/null 2>&1
   local d="${TMP}/ir-root"
-  rm -rf "${d}" && mkdir -p "${d}"
-  (cd "${d}" && cpio -id --quiet < "${ir}.base" 2>/dev/null || true)
-  mkdir -p "${d}"/{mnt/root,mnt/home,mnt/boot}
-  rm -f "${d}/init"
+  rm -rf "${d}" && mkdir -p "${d}"/{bin,sbin,usr/bin,lib,lib64,proc,sys,dev,mnt/root,mnt/home,mnt/boot}
+
+  copy_with_libs() {
+    local bin="$1" dest_dir="${2:-bin}" lib
+    mkdir -p "${d}/${dest_dir}"
+    cp -L "${bin}" "${d}/${dest_dir}/$(basename "${bin}")"
+    chmod 0755 "${d}/${dest_dir}/$(basename "${bin}")"
+    while IFS= read -r lib; do
+      [[ -n "${lib}" && -f "${lib}" ]] || continue
+      mkdir -p "${d}$(dirname "${lib}")"
+      cp -nL "${lib}" "${d}${lib}" 2>/dev/null || true
+    done < <(ldd "${bin}" 2>/dev/null | awk '/=> \//{print $3} /^\t\//{print $1}')
+  }
+
+  copy_with_libs /usr/bin/busybox bin
+  for applet in sh mkdir cat ls echo sleep poweroff; do
+    ln -sf busybox "${d}/bin/${applet}"
+  done
+  for util in mount umount modprobe; do
+    copy_with_libs "$(command -v "${util}")" bin
+  done
+  # Copy required kernel modules + dep maps for virtio_blk, btrfs & vfat
+  mkdir -p "${d}/usr/lib/modules/${kver}"
+  cp -a "/usr/lib/modules/${kver}"/modules.* "${d}/usr/lib/modules/${kver}/" 2>/dev/null || true
+  for m in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_blk btrfs raid6_pq xor zstd_compress xxhash libcrc32c crc32c_generic fat vfat nls_cp437 nls_iso8859_1; do
+    mp="$(modinfo -k "${kver}" -n "${m}" 2>/dev/null || true)"
+    if [[ -n "${mp}" && -f "${mp}" ]]; then
+      mkdir -p "${d}$(dirname "${mp}")"
+      cp -nL "${mp}" "${d}${mp}" 2>/dev/null || true
+    fi
+  done
+  ln -sfn usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
+
   cat > "${d}/init" <<'INIT'
 #!/bin/sh
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
