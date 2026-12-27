@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# PROJECT RED TEAM — Real Btrfs Loopback + ESP + QEMU/OVMF Transactional Update & Rollback Test
-# Runs inside the Arch Linux CI container (root, btrfs-progs, gpg, qemu-base, edk2-ovmf).
+# PROJECT RED TEAM — Real Btrfs + FAT32 ESP Loopback Transactional Update & Rollback Test
+# Runs inside the Arch Linux CI container (root, btrfs-progs, dosfstools, gpg, jq, zstd, tar).
+# Uses two separate loopback images (btrfs.img + esp.img) so it works reliably in containers without udev partscan.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -10,7 +11,8 @@ DAEMON="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-updated"
 [[ $EUID -eq 0 ]] || { echo "Run as root (Arch CI container) to mount real Btrfs loopback." >&2; exit 1; }
 
 TMP="$(mktemp -d /tmp/nord-btrfs-vm.XXXXXX)"
-LOOP_DEV=""
+LOOP_BTRFS=""
+LOOP_ESP=""
 DAEMON_PID=""
 HTTP_PID=""
 cleanup() {
@@ -18,35 +20,34 @@ cleanup() {
   [[ -n "${HTTP_PID}" ]] && kill "${HTTP_PID}" 2>/dev/null || true
   umount -R "${TMP}/mnt" 2>/dev/null || true
   umount "${TMP}/top" 2>/dev/null || true
-  [[ -n "${LOOP_DEV}" ]] && losetup -d "${LOOP_DEV}" 2>/dev/null || true
+  [[ -n "${LOOP_BTRFS}" ]] && losetup -d "${LOOP_BTRFS}" 2>/dev/null || true
+  [[ -n "${LOOP_ESP}" ]] && losetup -d "${LOOP_ESP}" 2>/dev/null || true
   rm -rf "${TMP}"
 }
 trap cleanup EXIT
 
 echo "=== Project Red Team — Real Btrfs + ESP Transactional Rollback Test ==="
 
-# 1. Create disposable GPT disk image with FAT32 ESP + Btrfs (@, @home, @snapshots)
-IMG="${TMP}/disk.img"
-truncate -s 512M "${IMG}"
-sgdisk -Z "${IMG}" >/dev/null
-sgdisk -n 1:0:+64M -t 1:ef00 -c 1:NORDEFI "${IMG}" >/dev/null
-sgdisk -n 2:0:0    -t 2:8300 -c 2:nord-root "${IMG}" >/dev/null
-LOOP_DEV="$(losetup --find --show --partscan "${IMG}")"
-mkfs.vfat -F32 -n NORDEFI "${LOOP_DEV}p1" >/dev/null
-mkfs.btrfs -f -L nord-root "${LOOP_DEV}p2" >/dev/null
+# 1. Create disposable FAT32 ESP image + Btrfs root image (@, @home, @snapshots)
+truncate -s 64M "${TMP}/esp.img"
+truncate -s 384M "${TMP}/btrfs.img"
+LOOP_ESP="$(losetup --find --show "${TMP}/esp.img")"
+LOOP_BTRFS="$(losetup --find --show "${TMP}/btrfs.img")"
+mkfs.vfat -F32 -n NORDEFI "${LOOP_ESP}" >/dev/null
+mkfs.btrfs -f -L nord-root "${LOOP_BTRFS}" >/dev/null
 
 mkdir -p "${TMP}/top" "${TMP}/mnt"
-mount -o subvolid=5 "${LOOP_DEV}p2" "${TMP}/top"
+mount -o subvolid=5 "${LOOP_BTRFS}" "${TMP}/top"
 btrfs subvolume create "${TMP}/top/@" >/dev/null
 btrfs subvolume create "${TMP}/top/@home" >/dev/null
 btrfs subvolume create "${TMP}/top/@snapshots" >/dev/null
 umount "${TMP}/top"
 
-mount -o subvol=@ "${LOOP_DEV}p2" "${TMP}/mnt"
+mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
 mkdir -p "${TMP}/mnt/home/deck" "${TMP}/mnt/.snapshots" "${TMP}/mnt/boot" "${TMP}/mnt/etc/nord"
-mount -o subvol=@home "${LOOP_DEV}p2" "${TMP}/mnt/home"
-mount -o subvol=@snapshots "${LOOP_DEV}p2" "${TMP}/mnt/.snapshots"
-mount "${LOOP_DEV}p1" "${TMP}/mnt/boot"
+mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
+mount -o subvol=@snapshots "${LOOP_BTRFS}" "${TMP}/mnt/.snapshots"
+mount "${LOOP_ESP}" "${TMP}/mnt/boot"
 
 echo "KERNEL-0.2.0" > "${TMP}/mnt/boot/vmlinuz-linux-cachyos-deckify"
 echo "ROOT-STATE-0.2.0" > "${TMP}/mnt/etc/nord/root-marker"
@@ -129,9 +130,9 @@ SNAP_ID="$("${UPD}" snapshots --json | jq -r '.[0].id')"
 
 # 6. Remount @ fresh (simulating reboot!) and verify restored root, restored ESP, and untouched @home!
 umount -R "${TMP}/mnt"
-mount -o subvol=@ "${LOOP_DEV}p2" "${TMP}/mnt"
-mount -o subvol=@home "${LOOP_DEV}p2" "${TMP}/mnt/home"
-mount "${LOOP_DEV}p1" "${TMP}/mnt/boot"
+mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
+mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
+mount "${LOOP_ESP}" "${TMP}/mnt/boot"
 
 grep -qx "ROOT-STATE-0.2.0" "${TMP}/mnt/etc/nord/root-marker"
 grep -qx "KERNEL-0.2.0" "${TMP}/mnt/boot/vmlinuz-linux-cachyos-deckify"
