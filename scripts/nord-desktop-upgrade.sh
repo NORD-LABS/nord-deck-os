@@ -34,12 +34,16 @@ install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/tokens/NordT
   /usr/share/nord/aurora/tokens/NordTokens.qml
 install -Dm0644 "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/tokens/qmldir" \
   /usr/share/nord/aurora/tokens/qmldir
+mkdir -p /usr/share/nord/aurora/components
+cp -af "${REPO_DIR}/profile/airootfs/usr/share/nord/aurora/components/." /usr/share/nord/aurora/components/
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
 fi
 
-# Install NØRD theme, shell.json, Quickshell plugins, and Hyprland autostart
+# Install NØRD themes (Pistachio + Aurora Classic), shell.json, Quickshell plugins, and Hyprland autostart
 mkdir -p "${TARGET_HOME}/.config/omarchy/plugins" "${TARGET_HOME}/.config/omarchy/themes" "${TARGET_HOME}/.config/hypr" "${TARGET_HOME}/.config/nord"
+cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/nord-pistachio" "${TARGET_HOME}/.config/omarchy/themes/"
+cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/aurora-classic" "${TARGET_HOME}/.config/omarchy/themes/"
 cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/themes/nord" "${TARGET_HOME}/.config/omarchy/themes/"
 cp -a "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/plugins/nord."* "${TARGET_HOME}/.config/omarchy/plugins/"
 cp -f "${REPO_DIR}/profile/airootfs/etc/skel/.config/omarchy/shell.json" "${TARGET_HOME}/.config/omarchy/shell.json"

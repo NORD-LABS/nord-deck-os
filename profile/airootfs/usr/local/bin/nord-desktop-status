@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# NØRD DESKTOP (Project Aurora) — live hardware/system status JSON for Quickshell UI.
+# NØRD DESKTOP (Aurora 2.0) — live hardware/system status & preferences JSON.
 # Uses ONLY real system backends; never fabricates sensor values.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ def cmd(args):
 
 def read_file(p):
     try:
-        return open(p).read().strip()
+        return open(p, encoding="utf-8").read().strip()
     except Exception:
         return ""
 
@@ -67,17 +67,30 @@ for line in nm.splitlines():
 # Power profile
 pp = cmd(["powerprofilesctl", "get"]) or "balanced"
 
-# Desktop profile preference
+# Centralized Aurora 2.0 user preferences
 cfg_path = os.path.expanduser("~/.config/nord/desktop.json")
-desktop_profile = "auto"
-controller_nav = True
-reduced_motion = False
+prefs = {
+    "profile": "auto",
+    "controller_nav": True,
+    "reduced_motion": False,
+    "high_contrast": False,
+    "font_scale": 1.0,
+    "theme": "pistachio",
+    "lang": "fr",
+}
 if os.path.exists(cfg_path):
     try:
-        cfg = json.load(open(cfg_path))
-        desktop_profile = cfg.get("profile", "auto")
-        controller_nav = bool(cfg.get("controller_nav", True))
-        reduced_motion = bool(cfg.get("reduced_motion", False))
+        loaded = json.load(open(cfg_path, encoding="utf-8"))
+        if isinstance(loaded, dict):
+            prefs.update(loaded)
+    except Exception:
+        pass
+
+# OS release metadata
+os_meta = {"version": "0.2.0", "codename": "Aurora", "channel": "stable"}
+if os.path.exists("/etc/nord/os-release.json"):
+    try:
+        os_meta.update(json.load(open("/etc/nord/os-release.json", encoding="utf-8")))
     except Exception:
         pass
 
@@ -100,9 +113,16 @@ print(json.dumps({
     "power_w": power_w,
     "wifi": wifi,
     "power_profile": pp,
-    "desktop_profile": desktop_profile,
-    "controller_nav": controller_nav,
-    "reduced_motion": reduced_motion,
+    "desktop_profile": prefs["profile"],
+    "controller_nav": bool(prefs["controller_nav"]),
+    "reduced_motion": bool(prefs["reduced_motion"]),
+    "high_contrast": bool(prefs["high_contrast"]),
+    "font_scale": float(prefs["font_scale"]),
+    "theme": str(prefs["theme"]),
+    "lang": str(prefs["lang"]),
+    "os_version": str(os_meta.get("version", "0.2.0")),
+    "os_codename": str(os_meta.get("codename", "Aurora")),
+    "os_channel": str(os_meta.get("channel", "stable")),
     "kernel": cmd(["uname", "-r"]),
     "bios": read_file("/sys/class/dmi/id/bios_version") or "Unknown",
     "secure_boot": sb_state,

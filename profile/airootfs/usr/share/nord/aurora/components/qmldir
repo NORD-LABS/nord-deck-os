@@ -1,0 +1,8 @@
+module NordComponents
+NordButton 1.0 NordButton.qml
+NordToggleRow 1.0 NordToggleRow.qml
+NordSlider 1.0 NordSlider.qml
+NordSectionCard 1.0 NordSectionCard.qml
+NordSegmentedControl 1.0 NordSegmentedControl.qml
+NordBadge 1.0 NordBadge.qml
+NordControllerBar 1.0 NordControllerBar.qml

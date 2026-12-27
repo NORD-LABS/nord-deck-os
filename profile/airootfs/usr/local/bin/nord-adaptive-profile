@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# NØRD DESKTOP (Project Aurora) — Adaptive Desktop Profile Manager.
+# NØRD DESKTOP (Aurora 2.0) — Adaptive Desktop Profile Manager.
 #
 # Automatically switches Hyprland & Omarchy shell parameters between:
-#   - HANDHELD    : internal 7-inch Steam Deck panel (1280x800, touch/controller first)
-#   - WORKSTATION : external monitor connected (multi-monitor productivity layout)
+#   - handheld    : internal 7-inch Steam Deck panel (1280x800, touch/controller first)
+#   - workstation : external monitor connected (multi-monitor productivity layout)
+#   - tv          : 10-foot living-room display (large typography, clean high-contrast UI)
 #
 # Usage:
-#   nord-adaptive-profile apply          # apply effective profile now
-#   nord-adaptive-profile set auto|handheld|workstation
-#   nord-adaptive-profile get            # print current mode & active profile
-#   nord-adaptive-profile watch          # listen to Hyprland monitor hotplug events
+#   nord-adaptive-profile apply
+#   nord-adaptive-profile set auto|handheld|workstation|tv
+#   nord-adaptive-profile get
+#   nord-adaptive-profile watch
 set -euo pipefail
 
 CFG_DIR="${HOME}/.config/nord"
@@ -24,21 +25,29 @@ read_mode() {
   fi
 }
 
+read_reduced_motion() {
+  if [[ -f "${CFG_FILE}" ]]; then
+    jq -r '.reduced_motion // false' "${CFG_FILE}" 2>/dev/null || echo "false"
+  else
+    echo "false"
+  fi
+}
+
 write_mode() {
   local mode="$1" tmp
   tmp="$(mktemp)"
   if [[ -f "${CFG_FILE}" ]]; then
     jq --arg m "${mode}" '.profile = $m' "${CFG_FILE}" > "${tmp}" 2>/dev/null \
-      || printf '{"profile":"%s","controller_nav":true}\n' "${mode}" > "${tmp}"
+      || printf '{"profile":"%s","controller_nav":true,"theme":"pistachio","lang":"fr"}\n' "${mode}" > "${tmp}"
   else
-    printf '{"profile":"%s","controller_nav":true}\n' "${mode}" > "${tmp}"
+    printf '{"profile":"%s","controller_nav":true,"theme":"pistachio","lang":"fr"}\n' "${mode}" > "${tmp}"
   fi
   mv "${tmp}" "${CFG_FILE}"
 }
 
 detect_effective() {
   local mode="$1" ext_count=0
-  if [[ "${mode}" == "handheld" || "${mode}" == "workstation" ]]; then
+  if [[ "${mode}" == "handheld" || "${mode}" == "workstation" || "${mode}" == "tv" ]]; then
     echo "${mode}"
     return
   fi
@@ -53,19 +62,30 @@ detect_effective() {
 }
 
 apply_profile() {
-  local mode effective
+  local mode effective rm_flag anim_kw
   mode="$(read_mode)"
   effective="$(detect_effective "${mode}")"
+  rm_flag="$(read_reduced_motion)"
+  anim_kw="keyword animations:enabled true"
+  [[ "${rm_flag}" == "true" ]] && anim_kw="keyword animations:enabled false"
 
-  if [[ "${effective}" == "handheld" ]]; then
-    hyprctl --batch "keyword general:gaps_in 4; keyword general:gaps_out 6; keyword decoration:rounding 12; keyword decoration:blur:enabled false" >/dev/null 2>&1 || true
-    omarchy dock visibility always >/dev/null 2>&1 || true
-    omarchy display text size 13 >/dev/null 2>&1 || true
-  else
-    hyprctl --batch "keyword general:gaps_in 6; keyword general:gaps_out 10; keyword decoration:rounding 10; keyword decoration:blur:enabled true" >/dev/null 2>&1 || true
-    omarchy dock visibility first-app >/dev/null 2>&1 || true
-    omarchy display text size 11 >/dev/null 2>&1 || true
-  fi
+  case "${effective}" in
+    handheld)
+      hyprctl --batch "keyword general:gaps_in 4; keyword general:gaps_out 6; keyword decoration:rounding 12; keyword decoration:blur:enabled false; ${anim_kw}" >/dev/null 2>&1 || true
+      omarchy dock visibility always >/dev/null 2>&1 || true
+      omarchy display text size 13 >/dev/null 2>&1 || true
+      ;;
+    tv)
+      hyprctl --batch "keyword general:gaps_in 10; keyword general:gaps_out 16; keyword decoration:rounding 16; keyword decoration:blur:enabled false; ${anim_kw}" >/dev/null 2>&1 || true
+      omarchy dock visibility first-app >/dev/null 2>&1 || true
+      omarchy display text size 16 >/dev/null 2>&1 || true
+      ;;
+    workstation)
+      hyprctl --batch "keyword general:gaps_in 6; keyword general:gaps_out 10; keyword decoration:rounding 10; keyword decoration:blur:enabled true; ${anim_kw}" >/dev/null 2>&1 || true
+      omarchy dock visibility first-app >/dev/null 2>&1 || true
+      omarchy display text size 11 >/dev/null 2>&1 || true
+      ;;
+  esac
   echo "mode=${mode} active=${effective}"
 }
 
@@ -98,13 +118,13 @@ case "${1:-apply}" in
     ;;
   set)
     case "${2:-}" in
-      auto|handheld|workstation)
+      auto|handheld|workstation|tv)
         write_mode "$2"
         apply_profile
         ;;
-      *) echo "Usage: $0 set auto|handheld|workstation" >&2; exit 2 ;;
+      *) echo "Usage: $0 set auto|handheld|workstation|tv" >&2; exit 2 ;;
     esac
     ;;
   watch) watch_monitors ;;
-  *) echo "Usage: $0 [apply|get|set auto|handheld|workstation|watch]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [apply|get|set auto|handheld|workstation|tv|watch]" >&2; exit 2 ;;
 esac
