@@ -57,7 +57,7 @@ JSON
 }
 EOF
   chown -R builder:builder "${bdir}"
-  su - builder -c "cd '${bdir}' && makepkg -sf --noconfirm" >/dev/null 2>&1
+  su - builder -c "cd '${bdir}' && makepkg -df --noconfirm"
   cp -f "${bdir}"/nord-deck-os-release-*.pkg.tar.* "${out_dir}/"
 }
 
@@ -192,26 +192,35 @@ echo "  [PASS] Real pacman -U upgraded @ from 0.3.0-alpha.1 -> 0.3.0-alpha.2 (ZE
 # Build minimal QEMU bootable initramfs that mounts Btrfs @ + @home + ESP inside real Linux kernel!
 build_boot_initrd() {
   local ir="${TMP}/crucible-initrd.img"
+  local kver
+  kver="$(basename "$(ls -d /usr/lib/modules/*/ | head -n1)")"
+  cat > "${TMP}/crucible-mkinitcpio.conf" <<'MKEOF'
+MODULES=(virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1)
+BINARIES=(busybox)
+HOOKS=(base modconf)
+MKEOF
+  mkinitcpio -k "${kver}" -c "${TMP}/crucible-mkinitcpio.conf" -g "${ir}.base" >/dev/null 2>&1
   local d="${TMP}/ir-root"
-  rm -rf "${d}" && mkdir -p "${d}"/{bin,dev,proc,sys,mnt/root,mnt/home,mnt/boot}
-  cp /usr/bin/busybox "${d}/bin/busybox"
-  for c in sh mount umount cat echo ls grep poweroff sleep; do
-    ln -s busybox "${d}/bin/${c}"
-  done
+  rm -rf "${d}" && mkdir -p "${d}"
+  (cd "${d}" && zstd -dc "${ir}.base" 2>/dev/null || gzip -dc "${ir}.base" 2>/dev/null || cat "${ir}.base") | (cd "${d}" && cpio -id --quiet 2>/dev/null || true)
+  mkdir -p "${d}"/{mnt/root,mnt/home,mnt/boot}
   cat > "${d}/init" <<'INIT'
-#!/bin/sh
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev
-sleep 1
-mount -t btrfs -o subvol=@ /dev/vda /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; poweroff -f; }
-mount -t btrfs -o subvol=@home /dev/vda /mnt/home || { echo "CRUCIBLE_BOOT_FAIL=home"; poweroff -f; }
-mount -t vfat /dev/vdb /mnt/boot || { echo "CRUCIBLE_BOOT_FAIL=esp"; poweroff -f; }
-echo "CRUCIBLE_BOOT_VERSION=$(cat /mnt/root/etc/nord/crucible-version 2>/dev/null)"
-echo "CRUCIBLE_BOOT_KERNEL=$(cat /mnt/boot/vmlinuz-marker 2>/dev/null)"
-echo "CRUCIBLE_BOOT_SAVE=$(cat /mnt/home/deck/crucible-save.dat 2>/dev/null)"
-umount /mnt/boot /mnt/home /mnt/root
-poweroff -f
+#!/usr/bin/busybox sh
+/usr/bin/busybox mount -t proc proc /proc
+/usr/bin/busybox mount -t sysfs sysfs /sys
+/usr/bin/busybox mount -t devtmpfs devtmpfs /dev
+for m in virtio_pci virtio_blk btrfs vfat nls_cp437 nls_iso8859_1; do
+  /usr/bin/modprobe "$m" 2>/dev/null || true
+done
+/usr/bin/busybox sleep 1
+/usr/bin/busybox mount -t btrfs -o subvol=@ /dev/vda /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; /usr/bin/busybox poweroff -f; }
+/usr/bin/busybox mount -t btrfs -o subvol=@home /dev/vda /mnt/home || { echo "CRUCIBLE_BOOT_FAIL=home"; /usr/bin/busybox poweroff -f; }
+/usr/bin/busybox mount -t vfat /dev/vdb /mnt/boot || { echo "CRUCIBLE_BOOT_FAIL=esp"; /usr/bin/busybox poweroff -f; }
+echo "CRUCIBLE_BOOT_VERSION=$(/usr/bin/busybox cat /mnt/root/etc/nord/crucible-version 2>/dev/null)"
+echo "CRUCIBLE_BOOT_KERNEL=$(/usr/bin/busybox cat /mnt/boot/vmlinuz-marker 2>/dev/null)"
+echo "CRUCIBLE_BOOT_SAVE=$(/usr/bin/busybox cat /mnt/home/deck/crucible-save.dat 2>/dev/null)"
+/usr/bin/busybox umount /mnt/boot /mnt/home /mnt/root
+/usr/bin/busybox poweroff -f
 INIT
   chmod +x "${d}/init"
   (cd "${d}" && find . | cpio -o -H newc --quiet | gzip -1 > "${ir}")
