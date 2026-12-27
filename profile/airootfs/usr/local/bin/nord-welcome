@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# NØRD Welcome — native Qt 6 / QML app (Aurora 2.0)
+set -euo pipefail
+export QML_IMPORT_PATH="/usr/share/nord/aurora${QML_IMPORT_PATH:+:${QML_IMPORT_PATH}}"
+exec quickshell -p /usr/share/nord/aurora/apps/welcome/shell.qml "$@"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Connect
+Comment=NØRD DECK OS native connect application
+Exec=/usr/local/bin/nord-connect
+Icon=nord-control-center
+Categories=System;Settings;
+Terminal=false

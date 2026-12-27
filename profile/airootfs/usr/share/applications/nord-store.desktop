@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Store
+Comment=NØRD DECK OS native store application
+Exec=/usr/local/bin/nord-store
+Icon=nord-control-center
+Categories=System;Settings;
+Terminal=false

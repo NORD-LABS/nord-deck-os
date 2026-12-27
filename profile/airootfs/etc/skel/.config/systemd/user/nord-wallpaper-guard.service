@@ -1,0 +1,12 @@
+[Unit]
+Description=NØRD Velocity Battery-Aware Wallpaper Guard
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nord-velocity wallpaper-guard
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

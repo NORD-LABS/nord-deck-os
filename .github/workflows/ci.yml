@@ -81,6 +81,9 @@ jobs:
       - name: Phase 4 NØRD Update tests
         run: ./tests/test-nord-update.sh
 
+      - name: Phase 5 & 6 NØRD Ecosystem + Core tests
+        run: ./tests/test-ecosystem-core.sh
+
   eac-crypto-guard:
     name: EAC AEAD crypto & signature guard
     runs-on: ubuntu-latest
