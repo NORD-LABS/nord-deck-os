@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+Target = omarchy
+
+[Action]
+Description = Preserving NØRD DECK OS branding in /etc/os-release...
+When = PostTransaction
+Exec = /usr/bin/bash -c 'for f in /usr/lib/os-release /etc/os-release; do [ -f "$f" ] || continue; sed -i -e "s|^NAME=.*|NAME=\"NØRD DECK OS\"|" -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"NØRD DECK OS\"|" -e "s|^ID=.*|ID=nord-deck|" -e "s|^ID_LIKE=.*|ID_LIKE=\"omarchy arch\"|" -e "s|^HOME_URL=.*|HOME_URL=\"https://github.com/NORD-LABS/nord-deck-os\"|" "$f"; done'

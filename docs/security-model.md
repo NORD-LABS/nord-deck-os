@@ -2,53 +2,60 @@
 
 ## Threat model and scope
 
-NØRD DECK OS is a configuration/build layer. Security properties inherit
-from Arch Linux, Omarchy and Valve's userspace; this document covers what
-**this project** adds and where its current trust weaknesses are.
+NØRD DECK OS is a configuration, packaging, and native shell layer on top of
+Arch Linux, Omarchy, CachyOS (`linux-cachyos-deckify`), and Valve's Gamescope/Steam.
+This document defines the trust boundaries enforced by NØRD DECK OS.
 
-## Current trust configuration (development)
+## Package & repository trust
 
-### Omarchy
+- **No `TrustAll` in public builds:** `profile/pacman.conf` and
+  `profile/airootfs/usr/share/nord/pacman.conf` enforce
+  `SigLevel = Required DatabaseRequired` on `[nord-local]` and
+  `SigLevel = Required DatabaseOptional TrustedOnly` on `[omarchy]`.
+  CI (`tests/validate-profile.sh`) fails if `TrustAll` appears in any public
+  `pacman.conf`.
+- **Signing workflow:** `scripts/sign-repo.sh` signs every `[nord-local]` package
+  and `nord-local.db.tar.zst` using `NORD_GPG_KEY_ID` (never committed to git)
+  and exports the public keyring to `/usr/share/pacman/keyrings/nord.{gpg,trusted,revoked}`.
+- **Dev-only unsigned builds:** `scripts/build.sh` refuses to build a public ISO
+  unless `local-repo/nord-local.db.tar.zst.sig` exists. Local developers may opt in
+  explicitly with `--dev-unsigned`, which tags `out/build-manifest.json` as
+  `"signed": false, "channel": "dev-unsigned"`.
 
-For a fresh build, run `scripts/build.sh`. Use `scripts/build.sh --clean`
-to discard prior archiso work, including cached configuration and packages.
-The build host must already have trusted `archlinux-keyring` and
-`omarchy-keyring` packages. The [upstream builder](https://github.com/omacom-io/omarchy-iso/blob/master/builder/build-iso.sh)
-bootstraps Omarchy with a bundled public key and a local signature on
-`40DFB630FF42BCFFB047046CF0134EE680CAC571` before installing the keyring.
+## SSH & Live ISO hardening
 
-Our build trusts the host's installed keyring files. Before pacstrap runs,
-the script initializes a temporary GPGDir, populates it with both keyrings
-and passes the generated configuration to mkarchiso via `-C`. The temporary
-directory is removed on exit. The host's pacman trust database is unchanged.
+- **No debug SSH keys in public ISOs:** `profile/airootfs/root/.ssh/authorized_keys`
+  is forbidden in git and verified absent by CI. Dev builds may inject a key
+  ephemerally via `NORD_DEV_SSH_PUBKEY` with `--dev-unsigned`, and it is removed
+  immediately after ISO creation.
+- **Installed system hardening:** `nord-install` installs
+  `/etc/ssh/sshd_config.d/50-nord-hardening.conf` (`PermitRootLogin no`,
+  `MaxAuthTries 3`, `AllowUsers deck`, `X11Forwarding no`) and removes any
+  `/root/.ssh/authorized_keys`.
 
-`[omarchy]` requires valid package signatures from trusted keys in this
-combined keyring. Signers are not restricted by repository. Database
-signatures are checked when present, so unsigned metadata remains a risk.
+## Installer & Recovery safety model
 
-### Local packages
+- **Canonical disk validation:** `nord-install` resolves targets with `readlink -f`,
+  requires `TYPE=disk`, hard-blocks `TRAN=mmc` / `/dev/mmcblk*` (microSD), blocks
+  the live ISO boot medium, and blocks any disk with mounted partitions.
+- **Explicit confirmation:** Internal NVMe (`/dev/nvme0n1`) requires typing
+  `ERASE-INTERNAL`.
+- **Fail-fast pacstrap:** Any `pacstrap` failure aborts cleanly and unmounts `/mnt`.
+- **Atomic Btrfs recovery:** `nord-recovery` moves `@` to `@broken-<timestamp>`
+  and restores a chosen Btrfs snapshot without touching `@home`, plus supports
+  ESP backup restoration and `sbctl verify`.
 
-`[nord-local]` still uses `Optional TrustAll` for unsigned local builds.
-Anyone able to modify the local repository can supply packages.
+## NØRD SECURE BOOT (Optional, reversible)
 
-### Required before public distribution
-
-1. **nord-local**: sign the repo database and packages with a project
-   signing key; ship the public key + fingerprint in
-   `/usr/share/nord/` and in release notes; set `SigLevel = Required`.
-2. CI builds must fail if any repo in `profile/pacman.conf` uses
-   `TrustAll` on release branches.
-
-## Installer safety model
-
-- microSD targets are hard-blocked.
-- The internal NVMe requires a typed `ERASE-INTERNAL` confirmation.
-- The USB writer only offers USB-transport devices, supports an
-  exclusion list (`usb-exclude.list`), and verifies the written image
-  against the ISO SHA-256.
+- NØRD SECURE BOOT (`linux-cachyos-deckify` + optional `linux-cachyos-eac` dual-boot
+  entry, `systemd-boot` signed via `sbctl`, AEAD-encrypted key backup, and pre-signed
+  rescue USB) is **optional, reversible, and physically validated** on Steam Deck LCD
+  (BIOS `F7A0133`). See [docs/reviews/nord-secure-boot-final-gate.md](reviews/nord-secure-boot-final-gate.md).
+- Secure Boot keys and firmware settings are **never** modified automatically by
+  `nord-install`, `nord-update`, or desktop upgrades.
 
 ## What we will never do
 
-- Bypass or weaken anti-cheat, attestation or platform security.
-- Enroll Secure Boot keys on Steam Deck firmware (unsupported, risky).
-- Ship secrets, credentials or proprietary game content.
+- Bypass or weaken anti-cheat, attestation, or platform security.
+- Ship private signing keys, debug SSH keys, credentials, or proprietary game content.
+- Claim a release is cryptographically signed unless the signing pipeline actually signed it.

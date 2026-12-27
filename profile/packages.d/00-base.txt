@@ -1,0 +1,18 @@
+# Base Arch Linux system packages (installed on both Live ISO and target)
+base
+diffutils
+less
+man-db
+man-pages
+nano
+openssh
+rsync
+sudo
+systemd-resolvconf
+tmux
+vim
+xdg-utils
+zsh
+haveged
+jq
+unzip

@@ -35,12 +35,21 @@ GAMESCOPE_ARGS=(
   --hide-cursor-delay 3000
   --fade-out-duration 200
   --generate-drm-mode fixed
-  --force-orientation left  # Deck panel is physically portrait
+  --force-orientation right  # Deck LCD (Jupiter) panel is physically rotated right_side_up
 )
 
+# Enable Gamescope + MangoApp integration so Steam's Quick Access Menu
+# Performance Overlay slider (levels 1–4) renders FPS/frametime/CPU/GPU/watts.
+MANGOHUD_CFG="$(mktemp /tmp/mangohud.XXXXXXXX)"
+printf 'no_display\n' > "${MANGOHUD_CFG}"
+export MANGOHUD_CONFIGFILE="${MANGOHUD_CFG}"
 export MANGOHUD="${MANGOHUD:-0}"
 export ENABLE_GAMESCOPE_WSI=1
 export DXVK_HDR="${DXVK_HDR:-0}"
+
+if command -v mangoapp >/dev/null 2>&1; then
+  GAMESCOPE_ARGS+=(--mangoapp)
+fi
 
 exec dbus-run-session -- gamescope "${GAMESCOPE_ARGS[@]}" -- \
   steam "${STEAM_ARGS[@]}"

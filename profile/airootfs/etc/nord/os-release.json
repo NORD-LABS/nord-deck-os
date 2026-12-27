@@ -1,0 +1,8 @@
+{
+  "name": "NØRD DECK OS",
+  "version": "0.2.0",
+  "codename": "Aurora",
+  "channel": "stable",
+  "arch": "x86_64",
+  "hardware": "jupiter"
+}
