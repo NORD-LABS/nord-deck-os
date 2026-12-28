@@ -33,6 +33,9 @@ fail()    { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || blocked "Requires root for loopback Btrfs/ESP mounts (run in Arch CI container)."
 
+# Containers run as root against a host-owned checkout; allow git operations.
+git config --global --add safe.directory "${REPO_DIR}" 2>/dev/null || true
+
 for cmd in qemu-system-x86_64 sfdisk mkfs.vfat mkfs.btrfs btrfs losetup pacman pacman-key gpg jq cpio gzip zstd tar makepkg git python3; do
   command -v "${cmd}" >/dev/null 2>&1 || blocked "Missing required tool: ${cmd}"
 done
