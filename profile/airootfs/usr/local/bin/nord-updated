@@ -1006,13 +1006,37 @@ def installed_nord_versions():
 def bootstrap_stage():
     """Two-stage bootstrap detection: the system is transitional when the 7
     NØRD packages are not all at the same version (e.g. only the compatibility
-    bridge nord-update was installed). Returns None when uniform."""
+    bridge nord-update + nord-deck-os-release was installed). Returns None
+    when uniform."""
     versions = installed_nord_versions()
     if len(versions) != len(NORD_PACKAGES):
         return None
     if len(set(versions.values())) == 1:
         return None
     return "bridge-installed"
+
+
+def sync_bootstrap_stage_to_os_release():
+    """Write the transitional marker into os-release.json (merge, never
+    clobber other keys) so the system honestly identifies as bridge-installed
+    until the full package set lands. Called after completed transactions."""
+    stage = bootstrap_stage()
+    try:
+        meta = read_os_meta()
+    except Exception:
+        return
+    changed = False
+    if stage and meta.get("bootstrap_stage") != "bridge":
+        meta["bootstrap_stage"] = "bridge"
+        changed = True
+    elif not stage and "bootstrap_stage" in meta:
+        del meta["bootstrap_stage"]
+        changed = True
+    if changed:
+        try:
+            durable_write_json(OS_RELEASE_JSON, meta)
+        except Exception:
+            pass
 
 
 # Sage adoption allowlist: only these prefixes, all belonging to known legacy
@@ -1415,6 +1439,7 @@ def op_health_check(boot_mode=False):
                 health_check_passed=True,
                 last_error=None,
             )
+            sync_bootstrap_stage_to_os_release()
         else:
             set_state(
                 "ROLLBACK_REQUIRED",

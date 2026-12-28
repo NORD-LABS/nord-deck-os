@@ -396,8 +396,8 @@ def make_manifest(pkgs, label):
         "changelog": [f"NØRD DECK OS 0.4.0-alpha.1 Sage — two-stage bootstrap ({label})"],
     }
 
-bridge = [p for p in items if p["name"].startswith("nord-update-")]
-assert len(bridge) == 1
+bridge = [p for p in items if p["name"].startswith(("nord-update-", "nord-deck-os-release-"))]
+assert len(bridge) == 2
 (web / "updates/nightly/manifest.json").write_text(json.dumps(make_manifest(bridge, "bridge"), indent=2))
 (web / "updates/nightly/full/manifest.json").write_text(json.dumps(make_manifest(items, "full"), indent=2))
 PY
@@ -435,26 +435,31 @@ EOF
 start_daemon() {
   local boot_id="$1" daemon_bin="$2"
   stop_daemon
-  NORD_UPDATE_BOOT_ID="${boot_id}" "${daemon_bin}" --daemon --test-sandbox &
+  NORD_UPDATE_BOOT_ID="${boot_id}" "${daemon_bin}" --daemon --test-sandbox > "${TMP}/daemon-$(basename "${daemon_bin}")-${boot_id:0:8}.log" 2>&1 &
   DAEMON_PID=$!
   for _ in $(seq 1 40); do [[ -S "${NORD_UPDATE_RUN_DIR}/nord-updated.sock" ]] && break; sleep 0.1; done
+  [[ -S "${NORD_UPDATE_RUN_DIR}/nord-updated.sock" ]] || { echo "FAIL: daemon ${daemon_bin} did not create its socket" >&2; cat "${TMP}"/daemon-*.log >&2; exit 1; }
 }
 
 # --- 7. STAGE A — compatibility bridge via the PRODUCTION Pistachio daemon -----
-# The old daemon can only install the bridge (nord-update only, zero conflicts).
+# The old daemon can only install the bridge (nord-update + nord-deck-os-release,
+# both already packaged in v0.3 — zero conflicts; os-release advances with them).
 start_daemon "${BOOT_ID_1}" "${DAEMON_A}"
-"${CLI_A}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
-pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-update 2>/dev/null | grep -q '0.4.0alpha1-2' \
-  || fail "stage A: nord-update not upgraded to 0.4.0alpha1-2"
-for p in nord-aurora nord-core nord-deck-os-release nord-keyring nord-recovery nord-velocity; do
+"${CLI_A}" apply --force-battery --json 2>&1 | tee "${TMP}/apply-a.out" | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null \
+  || { echo "stage A apply output:" >&2; cat "${TMP}/apply-a.out" >&2; fail "stage A apply did not reach REBOOT_REQUIRED at 0.4.0-alpha.1"; }
+for p in nord-update nord-deck-os-release; do
+  pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -q '0.4.0alpha1-2' \
+    || fail "stage A: ${p} not upgraded to 0.4.0alpha1-2"
+done
+for p in nord-aurora nord-core nord-keyring nord-recovery nord-velocity; do
   pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -q '0.3.0alpha1-1' \
-    || fail "stage A: ${p} unexpectedly changed (bridge must touch nord-update ONLY)"
+    || fail "stage A: ${p} unexpectedly changed (bridge must touch only nord-update + nord-deck-os-release)"
 done
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "stage A: user channel conf clobbered"
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "stage A: save lost"
 "${CLI_A}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
 [[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json deleted before reboot"
-echo "  [PASS] STAGE A: production Pistachio daemon installed the bridge (nord-update only), system transitional"
+echo "  [PASS] STAGE A: production Pistachio daemon installed the bridge (nord-update + release metadata), transitional"
 stop_daemon
 echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
 
@@ -471,6 +476,8 @@ start_daemon "${BOOT_ID_2}" "${DAEMON_B}"
 # Honest transitional identification: NOT full Sage yet.
 "${CLI_B}" status --json | jq -e '.transitional == true and .bootstrap_stage == "bridge-installed"' >/dev/null \
   || fail "transitional state NOT reported after bridge (would falsely claim full Sage)"
+grep -q '"bootstrap_stage": "bridge"' "${TMP}/mnt/etc/nord/os-release.json" \
+  || fail "os-release.json missing bootstrap_stage=bridge marker after bridge health check"
 echo "  [PASS] bridge health check COMPLETED; new daemon running from installed system; transitional state reported"
 
 # --- 8. STAGE B — full Sage via the new daemon (adoption path) -------------------
@@ -498,6 +505,8 @@ start_daemon "${BOOT_ID_3}" "${DAEMON_B}"
 "${CLI_B}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
 "${CLI_B}" status --json | jq -e '.status == "COMPLETED" and (.transitional == false)' >/dev/null \
   || fail "system still transitional after full Sage install"
+! grep -q '"bootstrap_stage"' "${TMP}/mnt/etc/nord/os-release.json" \
+  || fail "bootstrap_stage marker not cleared after full Sage install"
 [[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json not cleared after confirmed reboot"
 echo "  [PASS] UEFI BOOT #3: full Sage COMPLETED, no longer transitional, boot_id=${BOOT_ID_3}"
 
