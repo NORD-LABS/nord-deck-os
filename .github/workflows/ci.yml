@@ -126,7 +126,7 @@ jobs:
             pacman -Syu --noconfirm --needed \
               qemu-base edk2-ovmf swtpm sbctl sbsigntools \
               age gnupg mtools util-linux cpio gzip busybox linux python \
-              btrfs-progs dosfstools gptfdisk jq zstd tar fakeroot mkinitcpio git
+              btrfs-progs dosfstools gptfdisk jq zstd tar fakeroot mkinitcpio git debugedit
             ./tests/test-eac-qemu-ovmf.sh
             ./tests/test-redteam-qemu-vm.sh
             ./tests/test-crucible-uefi-boot.sh
