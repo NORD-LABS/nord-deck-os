@@ -1,0 +1,84 @@
+{
+  "release": {
+    "name": "NØRD DECK OS",
+    "version": "0.4.0-alpha.1",
+    "codename": "Sage",
+    "channel": "nightly",
+    "release_seq": 3,
+    "commit": "ee8129c00c12ec8cb9d5ac9c2d139d0270f26485",
+    "generated_utc": "2026-12-28T03:09:21Z",
+    "signing_key_fpr": "B4B98F51D5B20E162D8A9A324BCFAAFD8B3F8D69"
+  },
+  "packages": [
+    {
+      "name": "nord-aurora",
+      "file": "nord-aurora-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "175ed3c13eb867e553deff2bea200f37e451428b414e55a21eafafff20f501bd",
+      "size_bytes": 89808,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-aurora-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-core",
+      "file": "nord-core-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "81879832d1404be40f009c8a43a6806d0a6310c6c7302db7863ae21e58f27a12",
+      "size_bytes": 25018,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-core-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-deck-os-release",
+      "file": "nord-deck-os-release-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "630fc006a22a46d3adb7ecc1a4869f42f2f0e2c907dd6b8f0a794b1ec4d233a6",
+      "size_bytes": 4821,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-deck-os-release-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-keyring",
+      "file": "nord-keyring-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "08eee4b2c6f7e5fff0f0e0a013ebc525f7f11bbf6812181cc80eba56a6ebc9b9",
+      "size_bytes": 3585,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-keyring-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-recovery",
+      "file": "nord-recovery-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "a230bda5ad4d89228b74e432d86f09bc26ddba986c975b3d007f4c8f583188fd",
+      "size_bytes": 16204,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-recovery-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-update",
+      "file": "nord-update-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "57d19322154388863befcbcf00d1d6316ae98946b7a306bb5b39d32d6e84e80f",
+      "size_bytes": 22642,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-update-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    },
+    {
+      "name": "nord-velocity",
+      "file": "nord-velocity-0.4.0alpha1-1-any.pkg.tar.zst",
+      "version": "0.4.0alpha1-1",
+      "sha256": "b5b1ccb4ea08e778dffa8fb41472fe5e05776c81c947f53607029256a05a304a",
+      "size_bytes": 12727,
+      "url": "https://nord-labs.github.io/nord-deck-os/repo/nightly/x86_64/nord-velocity-0.4.0alpha1-1-any.pkg.tar.zst",
+      "signature_verified": true,
+      "hash_matches_manifest": true
+    }
+  ]
+}
