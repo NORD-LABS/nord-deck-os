@@ -85,7 +85,7 @@ LOOP_ESP=""; LOOP_BTRFS=""; DAEMON_PID=""; HTTP_PID=""
 ESP_START_SEC=2048; ESP_SIZE_SEC=262144
 ESP_OFFSET_BYTES=$(( ESP_START_SEC * 512 )); ESP_SIZE_BYTES=$(( ESP_SIZE_SEC * 512 ))
 BTRFS_START_SEC=$(( ESP_START_SEC + ESP_SIZE_SEC ))
-BTRFS_SIZE_SEC=782336
+BTRFS_SIZE_SEC=3600000       # ~1.72 GiB (dependency closure lives here)
 BTRFS_OFFSET_BYTES=$(( BTRFS_START_SEC * 512 )); BTRFS_SIZE_BYTES=$(( BTRFS_SIZE_SEC * 512 ))
 
 detach_disk() {
@@ -223,7 +223,7 @@ INIT
 }
 
 # --- 4. GPT disk: ESP + Btrfs, populated with the REAL baseline set ------------
-truncate -s 512M "${TMP}/disk.img"
+truncate -s 2G "${TMP}/disk.img"
 printf 'label: gpt\nstart=%d, size=%d, type=U\nstart=%d, size=%d, type=L\n' \
   "${ESP_START_SEC}" "${ESP_SIZE_SEC}" "${BTRFS_START_SEC}" "${BTRFS_SIZE_SEC}" | sfdisk --wipe=never "${TMP}/disk.img" >/dev/null 2>&1
 LOOP_ESP="$(losetup --find --show -o "${ESP_OFFSET_BYTES}" --sizelimit "${ESP_SIZE_BYTES}" "${TMP}/disk.img")"
@@ -254,6 +254,18 @@ linux   /vmlinuz-linux
 initrd  /initramfs-crucible.img
 options root=/dev/vda2 rootflags=subvol=@ console=ttyS0 quiet
 EOF
+
+# Install the REAL dependency closure into the VM root (python, Qt, etc.) so the
+# production daemon's hardcoded `pacman -U` succeeds with zero mocks.
+pacman-key --init >/dev/null 2>&1 || true
+pacman-key --populate archlinux >/dev/null 2>&1 || true
+echo "  -> installing dependency closure into VM root (real pacman -Sy, may take minutes)..."
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Sy --noconfirm --needed \
+  python jq brightnessctl power-profiles-daemon python-evdev \
+  pacman gnupg bash btrfs-progs tar zstd rsync polkit \
+  python-dbus python-gobject zram-generator \
+  quickshell qt6-declarative qt6-wayland >/dev/null
+echo "  [PASS] dependency closure installed in VM root"
 
 # Install REAL baseline set via REAL pacman -U (zero mocks)
 # shellcheck disable=SC2046
