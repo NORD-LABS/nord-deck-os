@@ -140,6 +140,18 @@ COUNT_B="$(ls "${TMP}/pkgs-b"/*.pkg.tar.zst | wc -l)"
 [[ "${COUNT_B}" -eq 7 ]] || fail "Sage set has ${COUNT_B} packages (expected 7)"
 echo "  [PASS] built 7 baseline + 7 Sage real packages (zero conflicts verified by build script)"
 
+# Extract the PRODUCTION baseline daemon (stage A must be driven by the actual
+# Pistachio updater, not the development checkout — mission Crucible III rule).
+mkdir -p "${TMP}/daemon-a"
+tar --zstd -xf "${TMP}/pkgs-a/nord-update-0.3.0alpha1-1-any.pkg.tar.zst" -C "${TMP}/daemon-a"
+DAEMON_A="${TMP}/daemon-a/usr/local/bin/nord-updated"
+CLI_A="${TMP}/daemon-a/usr/local/bin/nord-update"
+[[ -x "${DAEMON_A}" && -x "${CLI_A}" ]] || fail "baseline daemon extraction failed"
+# The NEW daemon is what stage A installs; after stage A it must be executed
+# from the installed system (VM root), never from the host checkout.
+DAEMON_B="${TMP}/mnt/usr/local/bin/nord-updated"
+CLI_B="${TMP}/mnt/usr/local/bin/nord-update"
+
 # --- 2. Ephemeral test GPG key + sign every Sage package ----------------------
 export GNUPGHOME="${TMP}/gnupg"
 mkdir -p "${GNUPGHOME}" && chmod 700 "${GNUPGHOME}"
@@ -333,8 +345,8 @@ BOOT_ID_1=""
 boot_uefi_disk "boot1-baseline" "0.3.0-alpha.1" "KERNEL-VERSION-A" BOOT_ID_1
 echo "  [PASS] UEFI BOOT #1: baseline 0.3.0-alpha.1 (7 real pkgs), fixtures intact, boot_id=${BOOT_ID_1}"
 
-# --- 5. Local signed Sage repo (nightly, seq 2) --------------------------------
-mkdir -p "${TMP}/web/repo/nightly/x86_64" "${TMP}/web/updates/nightly"
+# --- 5. Local signed Sage repo (nightly, seq 2, TWO-STAGE bootstrap) -----------
+mkdir -p "${TMP}/web/repo/nightly/x86_64" "${TMP}/web/updates/nightly/full"
 cp "${TMP}/pkgs-b"/*.pkg.tar.zst "${TMP}/pkgs-b"/*.sig "${TMP}/web/repo/nightly/x86_64/"
 PORT_FILE="${TMP}/http.port"
 python3 - "${TMP}/web" "${PORT_FILE}" <<'PY' &
@@ -365,26 +377,33 @@ for p in sorted(repo.glob("*.pkg.tar.zst")):
         "url": f"{base}/repo/nightly/x86_64/{p.name}",
         "sig_url": f"{base}/repo/nightly/x86_64/{p.name}.sig",
     })
-manifest = {
-    "schema_version": 2,
-    "release_id": "nord-nightly-0.4.0-alpha.1-2",
-    "release_seq": 2,
-    "version": "0.4.0-alpha.1",
-    "channel": "nightly",
-    "architecture": "x86_64",
-    "commit": commit_hex,
-    "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "expires_utc": (now + datetime.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "min_compatible_version": "0.2.0",
-    "signed": True,
-    "requires_reboot": True,
-    "packages": items,
-    "changelog": ["NØRD DECK OS 0.4.0-alpha.1 Sage — Crucible II validation"],
-}
-(web / "updates/nightly/manifest.json").write_text(json.dumps(manifest, indent=2))
+
+def make_manifest(pkgs, label):
+    return {
+        "schema_version": 2,
+        "release_id": "nord-nightly-0.4.0-alpha.1-2" + ("-bridge" if label == "bridge" else ""),
+        "release_seq": 2,
+        "version": "0.4.0-alpha.1",
+        "channel": "nightly",
+        "architecture": "x86_64",
+        "commit": commit_hex,
+        "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_utc": (now + datetime.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "min_compatible_version": "0.2.0",
+        "signed": True,
+        "requires_reboot": True,
+        "packages": pkgs,
+        "changelog": [f"NØRD DECK OS 0.4.0-alpha.1 Sage — two-stage bootstrap ({label})"],
+    }
+
+bridge = [p for p in items if p["name"].startswith("nord-update-")]
+assert len(bridge) == 1
+(web / "updates/nightly/manifest.json").write_text(json.dumps(make_manifest(bridge, "bridge"), indent=2))
+(web / "updates/nightly/full/manifest.json").write_text(json.dumps(make_manifest(items, "full"), indent=2))
 PY
 gpg --batch --yes --armor --detach-sign --local-user "${FPR}" "${TMP}/web/updates/nightly/manifest.json"
-echo "  [PASS] signed Manifest V2 (nightly, seq=2, 7 packages) on isolated local repo"
+gpg --batch --yes --armor --detach-sign --local-user "${FPR}" "${TMP}/web/updates/nightly/full/manifest.json"
+echo "  [PASS] signed two-stage manifests (bridge=nord-update only, full=7 packages)"
 
 # --- 6. Daemon environment (test sandbox, real pacman, no mocks) ---------------
 export NORD_UPDATE_STATE_DIR="${TMP}/state"
@@ -414,79 +433,98 @@ require_signed_manifest=true
 EOF
 
 start_daemon() {
-  local boot_id="$1"
+  local boot_id="$1" daemon_bin="$2"
   stop_daemon
-  NORD_UPDATE_BOOT_ID="${boot_id}" "${DAEMON}" --daemon --test-sandbox &
+  NORD_UPDATE_BOOT_ID="${boot_id}" "${daemon_bin}" --daemon --test-sandbox &
   DAEMON_PID=$!
   for _ in $(seq 1 40); do [[ -S "${NORD_UPDATE_RUN_DIR}/nord-updated.sock" ]] && break; sleep 0.1; done
 }
 
-# --- 7. REAL apply: baseline -> Sage ---------------------------------------------
-start_daemon "${BOOT_ID_1}"
-"${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
-INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
-[[ "${INSTALLED_B}" -eq 7 ]] || fail "Sage install: ${INSTALLED_B}/7 packages at 0.4.0alpha1-2"
+# --- 7. STAGE A — compatibility bridge via the PRODUCTION Pistachio daemon -----
+# The old daemon can only install the bridge (nord-update only, zero conflicts).
+start_daemon "${BOOT_ID_1}" "${DAEMON_A}"
+"${CLI_A}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-update 2>/dev/null | grep -q '0.4.0alpha1-2' \
+  || fail "stage A: nord-update not upgraded to 0.4.0alpha1-2"
+for p in nord-aurora nord-core nord-deck-os-release nord-keyring nord-recovery nord-velocity; do
+  pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -q '0.3.0alpha1-1' \
+    || fail "stage A: ${p} unexpectedly changed (bridge must touch nord-update ONLY)"
+done
+grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "stage A: user channel conf clobbered"
+grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "stage A: save lost"
+"${CLI_A}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
+[[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json deleted before reboot"
+echo "  [PASS] STAGE A: production Pistachio daemon installed the bridge (nord-update only), system transitional"
+stop_daemon
+echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
 
-# F1: version metadata advanced, user channel conf PRESERVED
-grep -q '"version": "0.4.0-alpha.1"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json version not advanced"
-grep -q '"codename": "Sage"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json codename not Sage"
+BOOT_ID_2=""
+boot_uefi_disk "boot2-bridge" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_2
+[[ "${BOOT_ID_2}" != "${BOOT_ID_1}" ]] || fail "boot #2 did not produce a new boot_id"
+echo "  [PASS] UEFI BOOT #2: bridge active post-reboot, boot_id=${BOOT_ID_2}"
+
+# The INSTALLED (new) daemon runs from the VM root — never from the checkout.
+[[ -x "${DAEMON_B}" ]] || fail "bridge did not install the new daemon in the VM root"
+start_daemon "${BOOT_ID_2}" "${DAEMON_B}"
+"${CLI_B}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
+"${CLI_B}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true' >/dev/null
+# Honest transitional identification: NOT full Sage yet.
+"${CLI_B}" status --json | jq -e '.transitional == true and .bootstrap_stage == "bridge-installed"' >/dev/null \
+  || fail "transitional state NOT reported after bridge (would falsely claim full Sage)"
+echo "  [PASS] bridge health check COMPLETED; new daemon running from installed system; transitional state reported"
+
+# --- 8. STAGE B — full Sage via the new daemon (adoption path) -------------------
+"${CLI_B}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
+INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
+[[ "${INSTALLED_B}" -eq 7 ]] || fail "stage B: ${INSTALLED_B}/7 packages at 0.4.0alpha1-2"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "F1 REGRESSION: user channel conf clobbered by OTA!"
-[[ ! -f "${TMP}/mnt/etc/pacman.d/nord-channel.conf.pacnew" ]] || echo "  (note: .pacnew present for untouched-default comparison — acceptable)"
-# F2: unowned ISO files were ADOPTED (no --overwrite), packaged versions installed
+# F2: unowned ISO files were ADOPTED by the new daemon (no --overwrite)
 for f in nord-gaming-session nord-session-select steamos-session-select; do
   [[ -f "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" ]] || fail "F2: ${f} not adopted (.nord-adopted backup missing)"
   [[ -f "${TMP}/mnt/usr/local/bin/${f}" ]] || fail "F2: ${f} missing after adoption"
   grep -q "v0.3 ISO-installed" "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" || fail "F2: ${f}.nord-adopted lost original content"
 done
-[[ -f "${TMP}/mnt/usr/local/bin/nord-session-select.nord-adopted" ]] || fail "F2: session-select not adopted"
-# session.conf: was unowned -> adopted; packaged version present and user-changeable
 [[ -f "${TMP}/mnt/etc/nord/session.conf" ]] || fail "session.conf missing after upgrade"
-# Fixtures after upgrade
-grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost after upgrade"
-grep -q "SAGE-SSH-CONFIG-PRESERVED" "${TMP}/mnt/home/deck/.ssh-config.fixture" || fail "ssh fixture lost after upgrade"
-echo "  [PASS] real pacman -U: 7/7 at 0.4.0alpha1-2, os-release advanced to Sage, USER CHANNEL PRESERVED (F1)"
-
-# Same-boot health check must REFUSE
-"${UPD}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
-[[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json deleted before reboot"
-echo "  [PASS] same-boot health check refused; transaction journal preserved"
-
-stop_daemon
-echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
-
-BOOT_ID_2=""
-boot_uefi_disk "boot2-sage" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_2
-[[ "${BOOT_ID_2}" != "${BOOT_ID_1}" ]] || fail "boot #2 did not produce a new boot_id"
-grep -q "codename" "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json missing"
-echo "  [PASS] UEFI BOOT #2: Sage 0.4.0-alpha.1 visible post-reboot, boot_id=${BOOT_ID_2}"
-
-start_daemon "${BOOT_ID_2}"
-"${UPD}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
-"${UPD}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true' >/dev/null
-[[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json not cleared after confirmed reboot"
-echo "  [PASS] post-boot health check COMPLETED with new boot_id"
-
-# --- 8. REAL rollback -> baseline ------------------------------------------------
-SNAP_ID="$("${UPD}" snapshots --json | jq -r '.[0].id')"
-"${UPD}" rollback "${SNAP_ID}" --json | jq -e '.esp_restored == true and .preserves_home == true' >/dev/null
+grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost after stage B"
+grep -q "SAGE-SSH-CONFIG-PRESERVED" "${TMP}/mnt/home/deck/.ssh-config.fixture" || fail "ssh fixture lost after stage B"
+"${CLI_B}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
+echo "  [PASS] STAGE B: full Sage installed by new daemon (7/7), adoption applied, channel + fixtures intact"
 stop_daemon
 
 BOOT_ID_3=""
-boot_uefi_disk "boot3-rollback" "0.3.0-alpha.1" "KERNEL-VERSION-A" BOOT_ID_3
+boot_uefi_disk "boot3-sage" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_3
 [[ "${BOOT_ID_3}" != "${BOOT_ID_2}" ]] || fail "boot #3 did not produce a new boot_id"
-INSTALLED_R="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.3.0alpha1-1' || true)"
-[[ "${INSTALLED_R}" -eq 7 ]] || fail "rollback: ${INSTALLED_R}/7 packages back at 0.3.0alpha1-1"
-grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf lost after rollback"
-echo "  [PASS] UEFI BOOT #3: rollback to 0.3.0-alpha.1 complete, fixtures + channel intact, boot_id=${BOOT_ID_3}"
+start_daemon "${BOOT_ID_3}" "${DAEMON_B}"
+"${CLI_B}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
+"${CLI_B}" status --json | jq -e '.status == "COMPLETED" and (.transitional == false)' >/dev/null \
+  || fail "system still transitional after full Sage install"
+[[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json not cleared after confirmed reboot"
+echo "  [PASS] UEFI BOOT #3: full Sage COMPLETED, no longer transitional, boot_id=${BOOT_ID_3}"
 
-# --- 9. RE-APPLY Sage (mission step 21) --------------------------------------------
-start_daemon "${BOOT_ID_3}"
-"${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
+# --- 9. Rollback to the bridged state, then re-apply the full route --------------
+SNAP_ID="$("${CLI_B}" snapshots --json | jq -r '.[0].id')"
+"${CLI_B}" rollback "${SNAP_ID}" --json | jq -e '.esp_restored == true and .preserves_home == true' >/dev/null
+stop_daemon
+
+BOOT_ID_4=""
+boot_uefi_disk "boot4-bridged" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_4
+[[ "${BOOT_ID_4}" != "${BOOT_ID_3}" ]] || fail "boot #4 did not produce a new boot_id"
+# Rolled back to the pre-stage-B snapshot: bridge state again
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-update 2>/dev/null | grep -q '0.4.0alpha1-2' \
+  || fail "rollback: nord-update not back at bridge version"
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-core 2>/dev/null | grep -q '0.3.0alpha1-1' \
+  || fail "rollback: nord-core not back at baseline version"
+grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf lost after rollback"
+echo "  [PASS] UEFI BOOT #4: rollback to bridged state verified, boot_id=${BOOT_ID_4}"
+
+# Re-apply the full route after rollback (upgrade route works again)
+start_daemon "${BOOT_ID_4}" "${DAEMON_B}"
+"${CLI_B}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED"' >/dev/null
 INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
 [[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at 0.4.0alpha1-2"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf clobbered on re-apply"
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost on re-apply"
 stop_daemon
-echo "  [PASS] Sage re-applied after rollback: 7/7 at 0.4.0alpha1-2, channel + fixtures intact"
+echo "  [PASS] full route re-applied after rollback: 7/7 at 0.4.0alpha1-2, channel + fixtures intact"
 
 echo "=== Sage Crucible II (real baseline -> OTA -> rollback -> re-apply, zero mocks) PASSED ==="

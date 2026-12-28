@@ -19,6 +19,11 @@ OUT_ROOT="${4:?Missing output root directory}"
 PKG_DIR="${5:?Missing pkg_dir — refusing to publish an empty release}"
 PUBLIC_BASE="${6:-https://nord-labs.github.io/nord-deck-os}"
 PUBLIC_BASE="${PUBLIC_BASE%/}"
+# Sage two-stage bootstrap (optional): when NORD_BRIDGE_PKG is set (e.g.
+# "nord-update"), the full manifest is published at updates/<channel>/full/
+# and the classic manifest becomes the permanent signed compatibility bridge
+# containing only that package, so legacy daemons can always bootstrap.
+BRIDGE_PKG="${NORD_BRIDGE_PKG:-}"
 
 case "${CHANNEL}" in
   stable|beta|nightly) ;;
@@ -58,9 +63,9 @@ if command -v repo-add >/dev/null 2>&1; then
   (cd "${REPO_OUT}" && repo-add --sign --key "${FPR}" "nord-${CHANNEL}.db.tar.zst" ./*.pkg.tar.zst)
 fi
 
-python3 - "${REPO_OUT}" "${UPD_OUT}/manifest.json" "${VERSION}" "${CHANNEL}" "${RELEASE_SEQ}" "${COMMIT_HEX}" "${PUBLIC_BASE}" <<'PY'
+python3 - "${REPO_OUT}" "${UPD_OUT}/manifest.json" "${VERSION}" "${CHANNEL}" "${RELEASE_SEQ}" "${COMMIT_HEX}" "${PUBLIC_BASE}" "${BRIDGE_PKG}" <<'PY'
 import datetime, hashlib, json, pathlib, sys
-repo_out, manifest_path, ver, ch, seq, commit_hex, pub_base = sys.argv[1:8]
+repo_out, manifest_path, ver, ch, seq, commit_hex, pub_base, bridge_pkg = sys.argv[1:9]
 now = datetime.datetime.now(datetime.timezone.utc)
 exp = now + datetime.timedelta(days=30 if ch == "stable" else 14)
 
@@ -76,28 +81,44 @@ for p in sorted(pathlib.Path(repo_out).glob("*.pkg.tar.zst")):
     })
 assert len(items) > 0, "Empty package list"
 
-manifest = {
-    "schema_version": 2,
-    "release_id": f"nord-{ch}-{ver}-{seq}",
-    "release_seq": int(seq),
-    "version": ver,
-    "channel": ch,
-    "architecture": "x86_64",
-    "commit": commit_hex,
-    "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "expires_utc": exp.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "min_compatible_version": "0.2.0",
-    "signed": True,
-    "requires_reboot": True,
-    "packages": items,
-    "changelog": [f"NØRD DECK OS {ver} ({ch} channel, seq {seq}) — signed release"],
-}
-with open(manifest_path, "w", encoding="utf-8") as f:
-    json.dump(manifest, f, indent=2)
+def make_manifest(pkgs, label):
+    return {
+        "schema_version": 2,
+        "release_id": f"nord-{ch}-{ver}-{seq}" + ("-bridge" if label == "bridge" else ""),
+        "release_seq": int(seq),
+        "version": ver,
+        "channel": ch,
+        "architecture": "x86_64",
+        "commit": commit_hex,
+        "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "expires_utc": exp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "min_compatible_version": "0.2.0",
+        "signed": True,
+        "requires_reboot": True,
+        "packages": pkgs,
+        "changelog": [f"NØRD DECK OS {ver} ({ch} channel, seq {seq}) — signed {label} release"],
+    }
+
+if bridge_pkg:
+    bridge_items = [p for p in items if p["name"].startswith(f"{bridge_pkg}-")]
+    assert len(bridge_items) == 1, f"Bridge package '{bridge_pkg}' not found exactly once in pkg_dir"
+    full_dir = pathlib.Path(manifest_path).parent / "full"
+    full_dir.mkdir(parents=True, exist_ok=True)
+    with open(full_dir / "manifest.json", "w", encoding="utf-8") as f:
+        json.dump(make_manifest(items, "full"), f, indent=2)
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(make_manifest(bridge_items, "bridge"), f, indent=2)
+else:
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(make_manifest(items, "release"), f, indent=2)
 PY
 
 gpg --batch --yes --armor --detach-sign --local-user "${FPR}" "${UPD_OUT}/manifest.json"
 gpg --batch --verify "${UPD_OUT}/manifest.json.asc" "${UPD_OUT}/manifest.json" >/dev/null 2>&1
+if [[ -n "${BRIDGE_PKG}" && -f "${UPD_OUT}/full/manifest.json" ]]; then
+  gpg --batch --yes --armor --detach-sign --local-user "${FPR}" "${UPD_OUT}/full/manifest.json"
+  gpg --batch --verify "${UPD_OUT}/full/manifest.json.asc" "${UPD_OUT}/full/manifest.json" >/dev/null 2>&1
+fi
 
 # Atomic per-channel swap preserving sibling channels
 mkdir -p "${OUT_ROOT}/updates" "${OUT_ROOT}/repo"
