@@ -2,6 +2,15 @@
 
 ## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
 
+### sage/velocity — Phase 2: Project Velocity III
+- **`nord-mem-profile`**: PSS+RSS per-process memory profiler with explicit `clean`/`normal` mode labels (a "clean idle" claim can never be mixed with a normal-use measurement), unreadable-PSS accounting, JSON output.
+- **`nord-velocity profile`**: 4 conservative system profiles (Battery Saver 7 W / Balanced 10 W / Performance 15 W / Docked 15 W). TDP writes only on DMI-detected Valve Jupiter/Galileo + root + ryzenadj present; never above Valve's stock 15 W ceiling; thermal/fan protections untouched; reversible; state persisted. Unit-tested refusal paths mutate no host state.
+- **`nord-frame-bench`**: repeatable frame-pacing harness — avg FPS, 1%/0.1% lows (worst-slice), P95/P99, variance, stutter detection; MangoHud log parsing tolerant to header variants; every report carries an environment block that never claims hardware validation for VM runs; garbage logs rejected loudly.
+- **`nord-velocity boot-audit`**: read-only systemd-analyze/critical-chain/blame + NetworkManager-wait-online state; no service disabled or masked.
+- **NØRD Performance 3.0**: CPU busy, hwmon temps, fan RPM, disk free added — all display "Indisponible" when the hardware exposes nothing (no fabricated zeros); profile control routed through the gated `pkexec nord-velocity profile`; ungated manual ryzenadj slider removed (TDP now profile-managed).
+- Sysctl/zram audit documented per-setting (hypothesis/reversibility/verdict) in `docs/sage/SAGE-PERFORMANCE.md` — no blind changes.
+- `tests/test-sage-velocity.py` (12 assertions) wired into CI.
+
 ### sage/aurora — Phase 3: Aurora 3.0 Sage theme & F3 QML dedup
 - **Sage theme** in `NordTokens.qml` (third palette): canvas `#151C16`, rail `#1C251C`, surface `#202A20`, hover `#2A3729`, active `#34452F`, accent `#9CAF88`, focus `#D5E2B4`, text `#F3F5ED`/`#B8C5AC`/`#84966A`. All 7 WCAG checks pass on all three themes (textPrimary/canvas 15.79:1, textMuted 5.42:1, accent/canvas 7.36:1, focus ring 10.87:1) — validated by new `tests/test-sage-aurora.py` (28 assertions) wired into CI.
 - **Theme preservation contract**: default `themeName` stays `pistachio`; `desktop.json` remains user-owned and is never shipped by packages. Sage is opt-in via Control Center / Welcome; CI asserts the default never changes.

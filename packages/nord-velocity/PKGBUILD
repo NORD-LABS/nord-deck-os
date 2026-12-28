@@ -11,7 +11,9 @@ source=()
 
 package() {
   local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
-  install -Dm0755 "${root}/usr/local/bin/nord-velocity" "${pkgdir}/usr/local/bin/nord-velocity"
+  for bin in nord-velocity nord-mem-profile nord-frame-bench; do
+    install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
+  done
   install -Dm0644 "${root}/etc/systemd/zram-generator.conf" "${pkgdir}/etc/systemd/zram-generator.conf"
   install -Dm0644 "${root}/etc/sysctl.d/85-nord-velocity.conf" "${pkgdir}/etc/sysctl.d/85-nord-velocity.conf"
 }
