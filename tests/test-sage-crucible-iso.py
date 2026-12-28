@@ -82,7 +82,10 @@ def qmp_send_text(mon_sock: pathlib.Path, text: str, delay: float = 0.02):
             ">": "shift-dot", "<": "shift-comma",
         }
         for ch in text:
-            k = keymap.get(ch, ch)
+            if ch.isupper():
+                k = "shift-" + ch.lower()
+            else:
+                k = keymap.get(ch, ch)
             cmd({"execute": "sendkey", "arguments": {"keys": [{"type": "qcode", "data": k}]}})
             time.sleep(delay)
     finally:
@@ -444,8 +447,8 @@ def main():
         shell_ready = False
         deadline = time.time() + 6 * 60
         while time.time() < deadline:
-            qmp_send_text(mon, "echo LIVE_SHELL_READY > /dev/ttyS0\n")
-            if wait_for_marker(serial_live, "LIVE_SHELL_READY", 8):
+            qmp_send_text(mon, "echo live_shell_ready > /dev/ttyS0\n")
+            if wait_for_marker(serial_live, "live_shell_ready", 8):
                 shell_ready = True
                 break
         if not shell_ready:
