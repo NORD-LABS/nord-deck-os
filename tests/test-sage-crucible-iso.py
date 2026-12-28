@@ -422,7 +422,7 @@ def main():
              "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
              "-drive", f"file={disk_img},if=virtio,format=qcow2",
              "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
-             "-serial", f"file:{serial}", "-monitor", f"unix:{mon},server,nowait",
+             "-serial", f"file:{serial}", "-qmp", f"unix:{mon},server,nowait",
              "-display", "none"]
         if with_iso:
             c += ["-cdrom", str(iso), "-boot", "once=d"]
