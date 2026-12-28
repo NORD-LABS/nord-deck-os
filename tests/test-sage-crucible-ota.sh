@@ -25,8 +25,6 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE_COMMIT="${1:-a631160}"   # v0.3.0-alpha.1 release docs commit on main
-UPD="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-update"
-DAEMON="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-updated"
 
 blocked() { printf 'BLOCKED: %s\n' "$*" >&2; exit 2; }
 fail()    { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
