@@ -125,44 +125,21 @@ if find profile/airootfs -type f \( -name '*.pyc' -o -name '*.old' -o -name '*~'
 fi
 ok "airootfs free of __pycache__/*.old junk"
 
-# --- 7. F2 adoption hooks: move ONLY unowned files, never packaged/user files --
-for hook in packages/nord-core/nord-core.install packages/nord-aurora/nord-aurora.install packages/nord-recovery/nord-recovery.install; do
-  [[ -f "${hook}" ]] || err "missing adoption hook ${hook}"
-  bash -n "${hook}" || err "adoption hook ${hook} has syntax errors"
-  grep -q 'pacman -Qo' "${hook}" || err "adoption hook ${hook} does not verify ownership via pacman -Qo"
-  grep -q 'pre_install' "${hook}" || err "adoption hook ${hook} missing pre_install"
-  pkgname_hook="$(basename "${hook}" .install)"
-  grep -q "install=${pkgname_hook}.install" "packages/${pkgname_hook}/PKGBUILD" || err "${pkgname_hook} PKGBUILD does not wire install=${pkgname_hook}.install"
+# --- 7. F2 adoption: implemented in nord-updated BEFORE pacman -U ----------
+# (pacman checks conflicts before any install hook, so adoption belongs to the
+# daemon that drives the transaction — field-proven on the physical Deck.)
+grep -q "def adopt_unowned_package_files" profile/airootfs/usr/local/bin/nord-updated \
+  || err "nord-updated missing adopt_unowned_package_files"
+grep -q "adopt_unowned_package_files(verified_paths, tx_id)" profile/airootfs/usr/local/bin/nord-updated \
+  || err "op_apply does not adopt unowned files before pacman -U"
+grep -q "nord-adopted" profile/airootfs/usr/local/bin/nord-updated \
+  || err "adoption does not keep .nord-adopted backups"
+grep -q 'pacman", "-Qo' profile/airootfs/usr/local/bin/nord-updated \
+  || err "adoption must verify ownership via pacman -Qo"
+for f in packages/nord-core/nord-core.install packages/nord-aurora/nord-aurora.install packages/nord-recovery/nord-recovery.install; do
+  [[ ! -f "${f}" ]] || err "ineffective .install adoption hook still present: ${f}"
 done
-ok "adoption hooks present, syntactically valid, ownership-gated, wired"
-
-# Functional simulation: unowned file adopted; owned file preserved
-tmp2="$(mktemp -d)"
-fakebin="${tmp2}/bin"; mkdir -p "${fakebin}" "${tmp2}/var/log"
-# Fake pacman: reports everything EXCEPT '*/owned.conf' as unowned
-cat > "${fakebin}/pacman" <<'SH'
-#!/bin/bash
-if [[ "$1" == "-Qo" && "$2" == *owned.conf ]]; then exit 0; fi
-exit 1
-SH
-chmod +x "${fakebin}/pacman"
-mkdir -p "${tmp2}/usr/local/bin" "${tmp2}/etc/nord"
-echo OLD > "${tmp2}/usr/local/bin/nord-session-select"
-echo KEEP > "${tmp2}/etc/nord/owned.conf"
-(
-  export PATH="${fakebin}:$PATH"
-  # shellcheck disable=SC1091
-  source "${PWD}/packages/nord-core/nord-core.install"
-  # run the adoption against the sandboxed tree
-  _adopt "${tmp2}/usr/local/bin/nord-session-select"
-  _adopt "${tmp2}/etc/nord/owned.conf"
-)
-[[ ! -f "${tmp2}/usr/local/bin/nord-session-select" ]] || err "unowned file not adopted"
-[[ -f "${tmp2}/usr/local/bin/nord-session-select.nord-adopted" ]] || err "adopted file missing .nord-adopted suffix"
-[[ -f "${tmp2}/etc/nord/owned.conf" ]] || err "PACKAGED/user-owned file was moved (mission violation)"
-[[ "$(cat "${tmp2}/etc/nord/owned.conf")" == "KEEP" ]] || err "owned file content altered"
-rm -rf "${tmp2}"
-ok "adoption: unowned moved aside, owned/user files untouched"
+ok "adoption implemented in nord-updated pre-transaction (ownership-gated, .nord-adopted backups)"
 
 if (( fail )); then
   echo "test-sage-ota FAILED" >&2

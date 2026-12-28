@@ -966,6 +966,56 @@ def op_download():
         return st
 
 
+def adopt_unowned_package_files(pkg_paths, tx_id):
+    """Sage field fix (physical Deck, 2026-12-28): files the ISO installs
+    unpackaged are invisible to pacman, so a package that starts owning them
+    aborts the whole transaction with "exists in filesystem". pacman checks
+    conflicts BEFORE running any install hook, so the adoption must happen
+    here, BEFORE pacman -U.
+
+    For every file in the staged packages that exists on the target system
+    WITHOUT a package owner, move it to <path>.nord-adopted (recoverable) and
+    log it. Files owned by any package (incl. user-modified configs) are never
+    touched — pacman backup semantics cover those. Directories and files that
+    are already package-owned are skipped. Returns the list of adopted paths.
+    """
+    adopted = []
+    log_path = pathlib.Path("/var/log/nord-adopt.log") if str(ROOT_DIR) == "/" \
+        else ROOT_DIR / "var/log/nord-adopt.log"
+    for pkg in pkg_paths:
+        listing = run_cmd(["tar", "--zstd", "-tf", str(pkg)])
+        if listing.returncode != 0:
+            raise RuntimeError(f"Cannot list staged package {pkg}: {listing.stderr.strip()}")
+        for entry in listing.stdout.splitlines():
+            if entry.startswith(".") or entry.endswith("/"):
+                continue  # metadata or directory
+            target = ROOT_DIR / entry.lstrip("/")
+            if not target.exists() and not target.is_symlink():
+                continue
+            q = run_cmd(["pacman", "--root", str(ROOT_DIR), "-Qo", "/" + entry.lstrip("/")]) \
+                if str(ROOT_DIR) != "/" else run_cmd(["pacman", "-Qo", "/" + entry.lstrip("/")])
+            if q.returncode == 0:
+                continue  # package-owned: pacman handles it (backup/merge)
+            adopted_path = target.with_name(target.name + ".nord-adopted")
+            try:
+                if adopted_path.exists():
+                    adopted_path.unlink()
+                target.rename(adopted_path)
+                adopted.append("/" + entry.lstrip("/"))
+            except OSError as exc:
+                raise RuntimeError(f"Cannot adopt unowned file {target}: {exc}")
+    if adopted:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as fh:
+                for path in adopted:
+                    fh.write(f"{now_utc()} tx={tx_id} adopted {path} -> {path}.nord-adopted\n")
+        except OSError:
+            pass
+        log_event("info", "unowned_files_adopted", {"tx_id": tx_id, "count": len(adopted)})
+    return adopted
+
+
 def op_apply(force_battery=False, allow_downgrade=False):
     with TransactionLock():
         cur_state = load_state()
@@ -1042,6 +1092,9 @@ def op_apply(force_battery=False, allow_downgrade=False):
             set_state("ROLLBACK_REQUIRED", interrupted_transaction=True, last_error=journal["error"])
             raise RuntimeError(journal["error"])
         else:
+            # Sage field fix: adopt unpackaged (ISO-installed) files BEFORE
+            # pacman -U — pacman checks conflicts before any install hook.
+            adopt_unowned_package_files(verified_paths, tx_id)
             pac_cmd = ["pacman", "-U", "--noconfirm"]
             if str(ROOT_DIR) != "/":
                 pac_cmd += ["--root", str(ROOT_DIR)]
