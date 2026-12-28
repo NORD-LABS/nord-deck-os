@@ -1,17 +1,37 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-core
-pkgver=0.3.0alpha1
+pkgver=0.4.0alpha1
 pkgrel=1
 pkgdesc="NØRD DECK OS core hardware backends, adaptive profiles, preferences, and controller input"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
 license=('GPL-3.0-or-later')
 depends=('python' 'jq' 'brightnessctl' 'power-profiles-daemon' 'python-evdev')
+# Sage F2: session.conf is rewritten by nord-session-select at runtime — never
+# clobber the user's selected session on package upgrade.
+backup=('etc/nord/session.conf')
 source=()
 
 package() {
   local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  # Core backend daemons / helpers
   for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle; do
     install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
   done
+  # Sage F2: session stack — previously ISO-only, now OTA-updatable.
+  for bin in nord-gaming-session nord-desktop-session nord-session-launcher nord-session-select steamos-session-select; do
+    install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
+  done
+  install -Dm0644 "${root}/etc/nord/session.conf" "${pkgdir}/etc/nord/session.conf"
+  install -Dm0644 "${root}/etc/sudoers.d/nord-session" "${pkgdir}/etc/sudoers.d/nord-session"
+  for ws in nord-desktop nord-gaming; do
+    install -Dm0644 "${root}/usr/share/wayland-sessions/${ws}.desktop" "${pkgdir}/usr/share/wayland-sessions/${ws}.desktop"
+  done
+  # Hyprland/Omarchy skel overrides (applied to NEW users; existing homes untouched)
+  if [[ -d "${root}/usr/share/nord/skel-overrides" ]]; then
+    (cd "${root}/usr/share/nord/skel-overrides" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0644 "${root}/usr/share/nord/skel-overrides/${f#./}" "${pkgdir}/usr/share/nord/skel-overrides/${f#./}"
+    done
+  fi
 }

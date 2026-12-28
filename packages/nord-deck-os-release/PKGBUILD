@@ -1,31 +1,49 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-deck-os-release
-pkgver=0.3.0alpha1
+pkgver=0.4.0alpha1
 pkgrel=1
 pkgdesc="NØRD DECK OS version metadata, channel repository config, and os-release branding"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
 license=('GPL-3.0-or-later')
-backup=('etc/nord/update.conf' 'etc/pacman.d/nord-channel.conf')
+# Sage F1: both files are user-preservable. pacman's backup mechanism upgrades
+# them ONLY when the on-disk file still matches the previous package's version;
+# any user change (e.g. channel switch via nord-update) is preserved and the new
+# default arrives as .pacnew, merged safely by the .install script.
+# NOTE: etc/nord/update.conf is owned (and backed up) by nord-update, not here.
+backup=('etc/nord/os-release.json' 'etc/pacman.d/nord-channel.conf')
+install=nord-deck-os-release.install
 source=()
+
+# Build-time metadata (overridable for release automation):
+#   NORD_CODENAME         — release codename        (default: Sage)
+#   NORD_DEFAULT_CHANNEL  — seed channel            (default: stable)
+#   NORD_VERSION_PRETTY   — human/marketing version (default: derived from pkgver)
+_codename="${NORD_CODENAME:-Sage}"
+_channel="${NORD_DEFAULT_CHANNEL:-stable}"
+# 0.4.0alpha1 -> 0.4.0-alpha.1
+_pretty="${NORD_VERSION_PRETTY:-$(sed -E 's/([0-9])alpha([0-9]+)$/\1-alpha.\2/' <<<"${pkgver}")}"
 
 package() {
   install -dm0755 "${pkgdir}/etc/nord" "${pkgdir}/etc/pacman.d/hooks"
   cat > "${pkgdir}/etc/nord/os-release.json" <<EOF
 {
   "name": "NØRD DECK OS",
-  "version": "0.3.0-alpha.1",
-  "codename": "Sentinel",
-  "channel": "stable",
+  "version": "${_pretty}",
+  "codename": "${_codename}",
+  "channel": "${_channel}",
   "arch": "x86_64",
   "hardware": "jupiter"
 }
 EOF
-  cat > "${pkgdir}/etc/pacman.d/nord-channel.conf" <<'EOF'
+  cat > "${pkgdir}/etc/pacman.d/nord-channel.conf" <<EOF
 # Managed by nord-updated — active NØRD DECK OS release channel repository
-# Channel: stable
-[nord-stable]
+# Channel: ${_channel}
+# Seeded by nord-deck-os-release; rewritten ONLY by nord-updated on explicit
+# user channel change. Package upgrades never overwrite a modified file
+# (pacman backup mechanism — see PKGBUILD).
+[nord-${_channel}]
 SigLevel = Required DatabaseRequired
-Server = https://nord-labs.github.io/nord-deck-os/repo/stable/$arch
+Server = https://nord-labs.github.io/nord-deck-os/repo/${_channel}/\$arch
 EOF
 }

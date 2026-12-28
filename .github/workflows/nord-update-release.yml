@@ -24,6 +24,12 @@ permissions:
   pages: write
   id-token: write
 
+# Sage F7: serialize release runs — two concurrent dispatches must never race a
+# Pages deployment or interleave sibling-channel preservation.
+concurrency:
+  group: nord-update-release
+  cancel-in-progress: false
+
 jobs:
   build-sign-publish:
     name: Build real NØRD packages, sign Manifest V2 & preserve channels
@@ -40,6 +46,30 @@ jobs:
             exit 1
           fi
 
+      - name: Sage F7 — validate release_seq against ALL live channel manifests
+        env:
+          REL_SEQ: ${{ inputs.release_seq }}
+        run: |
+          set -euo pipefail
+          BASE="https://nord-labs.github.io/nord-deck-os"
+          max_seq=0
+          for ch in stable beta nightly; do
+            if curl -fsSL "${BASE}/updates/${ch}/manifest.json" -o "/tmp/live-${ch}.json" 2>/dev/null; then
+              seq="$(python3 -c "import json;print(json.load(open('/tmp/live-${ch}.json'))['release_seq'])")"
+              ver="$(python3 -c "import json;print(json.load(open('/tmp/live-${ch}.json'))['version'])")"
+              echo "live channel ${ch}: version=${ver} release_seq=${seq}"
+              if (( seq > max_seq )); then max_seq="${seq}"; fi
+            else
+              echo "channel ${ch}: no live manifest (404)"
+            fi
+          done
+          if (( REL_SEQ <= max_seq )); then
+            echo "ERROR: release_seq=${REL_SEQ} is NOT strictly greater than the highest live release_seq=${max_seq}." >&2
+            echo "Anti-replay requires a monotonic increase across all published releases." >&2
+            exit 1
+          fi
+          echo "release_seq=${REL_SEQ} OK (> max live seq ${max_seq})"
+
       - name: Build all real NØRD packages in Arch container (zero file conflicts)
         run: |
           mkdir -p dist-pkgs
@@ -54,20 +84,28 @@ jobs:
 
       - name: Preserve FULL existing sibling channels (manifests + repos + packages + DBs)
         run: |
+          set -euo pipefail
           mkdir -p site/updates site/repo
           BASE="https://nord-labs.github.io/nord-deck-os"
+          : > site/.expected-channels
           for ch in stable beta nightly; do
             if [[ "${ch}" == "${{ inputs.channel }}" ]]; then continue; fi
+            if ! curl -fsSL "${BASE}/updates/${ch}/manifest.json" -o "/tmp/sib-${ch}.json" 2>/dev/null; then
+              echo "channel ${ch}: no live manifest — nothing to preserve"
+              continue
+            fi
+            echo "${ch}" >> site/.expected-channels
             mkdir -p "site/updates/${ch}" "site/repo/${ch}/x86_64"
-            if curl -fsSL "${BASE}/updates/${ch}/manifest.json" -o "site/updates/${ch}/manifest.json" 2>/dev/null; then
-              curl -fsSL "${BASE}/updates/${ch}/manifest.json.asc" -o "site/updates/${ch}/manifest.json.asc" 2>/dev/null || true
-              # Download Pacman DBs + signatures for sibling channel
-              for db in "nord-${ch}.db" "nord-${ch}.db.sig" "nord-${ch}.db.tar.zst" "nord-${ch}.db.tar.zst.sig" \
-                        "nord-${ch}.files" "nord-${ch}.files.sig" "nord-${ch}.files.tar.zst" "nord-${ch}.files.tar.zst.sig"; do
-                curl -fsSL "${BASE}/repo/${ch}/x86_64/${db}" -o "site/repo/${ch}/x86_64/${db}" 2>/dev/null || true
-              done
-              # Download every package & .sig referenced by the sibling channel's manifest
-              python3 - "site/updates/${ch}/manifest.json" "site/repo/${ch}/x86_64" <<'PY'
+            cp "/tmp/sib-${ch}.json" "site/updates/${ch}/manifest.json"
+            # A previously-live sibling MUST be mirrored completely; any failure aborts
+            # the release rather than silently dropping the channel from the site.
+            curl -fsSL "${BASE}/updates/${ch}/manifest.json.asc" -o "site/updates/${ch}/manifest.json.asc"
+            for db in "nord-${ch}.db" "nord-${ch}.db.sig" "nord-${ch}.db.tar.zst" "nord-${ch}.db.tar.zst.sig" \
+                      "nord-${ch}.files" "nord-${ch}.files.sig" "nord-${ch}.files.tar.zst" "nord-${ch}.files.tar.zst.sig"; do
+              curl -fsSL "${BASE}/repo/${ch}/x86_64/${db}" -o "site/repo/${ch}/x86_64/${db}"
+            done
+            # Download every package & .sig referenced by the sibling channel's manifest
+            python3 - "site/updates/${ch}/manifest.json" "site/repo/${ch}/x86_64" <<'PY'
           import json, pathlib, sys, urllib.request
           m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
           dst = pathlib.Path(sys.argv[2])
@@ -78,9 +116,7 @@ jobs:
                       fname = pathlib.Path(u).name
                       urllib.request.urlretrieve(u, dst / fname)
           PY
-            else
-              rm -rf "site/updates/${ch}" "site/repo/${ch}"
-            fi
+            echo "channel ${ch}: preserved $(python3 -c "import json;print(len(json.load(open('/tmp/sib-${ch}.json'))['packages']))") packages"
           done
 
       - name: Sign packages, Pacman DB & Manifest V2 atomically
@@ -103,17 +139,23 @@ jobs:
             gpg --export "${FPR}" > /src/site/nord.gpg
           '
 
-      - name: Pre-promotion integrity gate (every published channel manifest has all packages & DBs present)
+      - name: Pre-promotion integrity gate (every expected channel manifest has all packages & DBs present)
         run: |
-          python3 - site <<'PY'
+          python3 - site "${{ inputs.channel }}" <<'PY'
           import json, pathlib, sys
           site = pathlib.Path(sys.argv[1])
+          target = sys.argv[2]
+          # Sage F7: the target channel plus every channel that was live when the
+          # run started MUST be fully present in staging. A missing expected
+          # channel means sibling preservation failed — abort before deploy.
+          expected = {target}
+          exp_file = site / ".expected-channels"
+          if exp_file.exists():
+              expected |= {l.strip() for l in exp_file.read_text().splitlines() if l.strip()}
           found = 0
-          for ch in ("stable", "beta", "nightly"):
+          for ch in sorted(expected):
               mf = site / "updates" / ch / "manifest.json"
-              if not mf.exists():
-                  continue
-              found += 1
+              assert mf.exists(), f"EXPECTED channel {ch} missing from staging — refusing to publish"
               m = json.loads(mf.read_text(encoding="utf-8"))
               pkgs = m.get("packages", [])
               assert pkgs, f"Channel {ch} has empty package list!"
@@ -124,7 +166,13 @@ jobs:
                   assert (repo_dir / fname).exists(), f"Missing package {fname} in {ch}"
                   assert (repo_dir / f"{fname}.sig").exists(), f"Missing signature {fname}.sig in {ch}"
               print(f"OK channel={ch} version={m['version']} packages={len(pkgs)}")
+              found += 1
           assert found >= 1, "No published channel manifests found!"
+          # No unexpected channel directories may sneak into the site either.
+          for ch in ("stable", "beta", "nightly"):
+              stray = site / "updates" / ch / "manifest.json"
+              if ch not in expected and stray.exists():
+                  raise AssertionError(f"Unexpected channel {ch} present in staging")
           PY
 
       - uses: actions/upload-artifact@v4
