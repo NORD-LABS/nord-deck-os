@@ -7,7 +7,6 @@ arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
 license=('GPL-3.0-or-later')
 depends=('bash' 'btrfs-progs' 'tar' 'zstd' 'rsync')
-install=nord-recovery.install
 source=()
 
 package() {

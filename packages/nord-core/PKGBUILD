@@ -10,7 +10,6 @@ depends=('python' 'jq' 'brightnessctl' 'power-profiles-daemon' 'python-evdev')
 # Sage F2: session.conf is rewritten by nord-session-select at runtime — never
 # clobber the user's selected session on package upgrade.
 backup=('etc/nord/session.conf')
-install=nord-core.install
 source=()
 
 package() {
