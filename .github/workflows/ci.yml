@@ -72,6 +72,9 @@ jobs:
       - name: Validate NØRD DESKTOP (Aurora) JSON & QML safety
         run: python3 ./tests/test-qml-components.py
 
+      - name: Sage Aurora 3.0 theme tests (WCAG contrast, F3 dedup, theme wiring)
+        run: python3 ./tests/test-sage-aurora.py
+
       - name: Phase 1 Foundation integration tests
         run: ./tests/test-foundation.sh
 

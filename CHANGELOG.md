@@ -2,6 +2,13 @@
 
 ## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
 
+### sage/aurora — Phase 3: Aurora 3.0 Sage theme & F3 QML dedup
+- **Sage theme** in `NordTokens.qml` (third palette): canvas `#151C16`, rail `#1C251C`, surface `#202A20`, hover `#2A3729`, active `#34452F`, accent `#9CAF88`, focus `#D5E2B4`, text `#F3F5ED`/`#B8C5AC`/`#84966A`. All 7 WCAG checks pass on all three themes (textPrimary/canvas 15.79:1, textMuted 5.42:1, accent/canvas 7.36:1, focus ring 10.87:1) — validated by new `tests/test-sage-aurora.py` (28 assertions) wired into CI.
+- **Theme preservation contract**: default `themeName` stays `pistachio`; `desktop.json` remains user-owned and is never shipped by packages. Sage is opt-in via Control Center / Welcome; CI asserts the default never changes.
+- New **nord-sage** Omarchy theme (colors.toml, neovim.lua, vscode.json, original `1-sage-topo.svg` wallpaper) for new installations; Control Center maps `sage → nord-sage` via `omarchy theme set`.
+- **F3 fixed**: deleted the divergent duplicate QML trees `aurora/tokens` and `aurora/components`; all 8 QML shells import the canonical `Nord.Tokens`/`Nord.Components` modules; CI guard prevents recurrence.
+- Fixed `nord-pistachio/neovim.lua` carrying Aurora Classic navy colors (copy-paste drift) — now matches the Pistachio palette.
+
 ### sage/ota — Phase 5: OTA packaging, versioning & release pipeline (audit F1/F2/F4/F7)
 - **F1 fixed**: `nord-deck-os-release` no longer hard-codes version/codename/channel. Build-time `NORD_CODENAME` (Sage) / `NORD_DEFAULT_CHANNEL` / `NORD_VERSION_PRETTY`; codename corrected from "Sentinel" to **Sage**; `os-release.json` added to `backup=()`; new `.install` hook merges `.pacnew` version metadata while preserving the user's channel and custom keys (idempotent, logged); `nord-channel.conf` is seeded only when absent — an OTA can never silently switch an installation's channel. Removed the bogus `etc/nord/update.conf` backup entry (owned by `nord-update`).
 - **F2 fixed**: 87 previously unowned NØRD files are now OTA-packaged (161 total, zero conflicts, verified by `build-nord-packages.sh`): session stack (`nord-gaming-session`, `nord-desktop-session`, `nord-session-launcher`, `nord-session-select`, `steamos-session-select`, `session.conf` w/ `backup=`, wayland-sessions, sudoers.d, hypr/omarchy skel-overrides → `nord-core`); Omarchy shell plugins, themes (nord/nord-pistachio/aurora-classic), Heroic TV css, wallpaper-guard unit, onboard docs, Plymouth theme (→ `nord-aurora`); Secure Boot/EAC tooling (→ `nord-recovery`). Purged `__pycache__`/`*.old` junk from airootfs + CI guard in `validate-profile.sh`.

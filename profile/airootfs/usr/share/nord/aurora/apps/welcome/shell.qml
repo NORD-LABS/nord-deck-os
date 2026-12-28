@@ -68,6 +68,7 @@ ShellRoot {
             currentValue: NordTokens.themeName
             options: [
               { value: "pistachio", label: "Pistachio (Signature)" },
+              { value: "sage", label: "Sage (Aurora 3.0)" },
               { value: "aurora-classic", label: "Aurora Classic (Navy)" }
             ]
             onSelected: function(v) {
