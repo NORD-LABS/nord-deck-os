@@ -128,7 +128,10 @@ jobs:
         run: |
           docker run --rm -e GPG_KEY -e REL_VER -e REL_SEQ -e REL_CH -v "$PWD":/src -w /src archlinux:latest bash -c '
             set -euo pipefail
-            pacman -Syu --noconfirm --needed gnupg python pacman
+            pacman -Syu --noconfirm --needed gnupg python pacman git
+            # Container runs as root against the runner-owned checkout; without
+            # this, git rev-parse fails and the manifest records commit=000...0
+            git config --global --add safe.directory /src
             GNUPGHOME="$(mktemp -d)"
             export GNUPGHOME
             chmod 700 "${GNUPGHOME}"
