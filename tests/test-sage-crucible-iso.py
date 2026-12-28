@@ -79,6 +79,7 @@ def qmp_send_text(mon_sock: pathlib.Path, text: str, delay: float = 0.02):
         keymap = {
             "\n": "ret", " ": "spc", "/": "slash", "-": "minus", ".": "dot",
             ":": "shift-semicolon", "_": "shift-minus", "=": "equal", "|": "shift-backslash",
+            ">": "shift-dot", "<": "shift-comma",
         }
         for ch in text:
             k = keymap.get(ch, ch)
@@ -430,11 +431,26 @@ def main():
     proc = None
     try:
         # === STAGE 1: boot the real ISO, run real nord-install =================
+        # The x86_64 ISO has no console=ttyS0: the kernel is silent on serial
+        # and the root autologin shell lives on tty1 (VGA). We drive it blind:
+        # probe the shell by echoing to /dev/ttyS0 until it answers.
         print("  Booting real Pistachio ISO via OVMF (KVM) ...")
         proc = subprocess.Popen(qemu_cmd(serial_live, True), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if not wait_for_marker(serial_live, "root@", 240):
-            fail("Live ISO did not reach root shell in 4 min")
-        print("  [PASS] live ISO reached root shell")
+        # Wait out the systemd-boot countdown before typing (keystrokes during
+        # the menu would land in its editor). Afterwards, early keystrokes are
+        # buffered by tty1 and execute once the autologin shell opens.
+        if not wait_for_marker(serial_live, "Boot in 1s", 180):
+            fail("systemd-boot countdown never appeared on serial")
+        shell_ready = False
+        deadline = time.time() + 6 * 60
+        while time.time() < deadline:
+            qmp_send_text(mon, "echo LIVE_SHELL_READY > /dev/ttyS0\n")
+            if wait_for_marker(serial_live, "LIVE_SHELL_READY", 8):
+                shell_ready = True
+                break
+        if not shell_ready:
+            fail("live shell never answered on /dev/ttyS0 within 6 min")
+        print("  [PASS] live ISO reached root shell (blind-probed via ttyS0)")
         (tmp / "run-live.sh").write_text(live_install_script(live_port, fingerprint, str(certs / "ca.crt"), pubkey))
         # Type the bootstrap command AFTER the script exists (handler reads per
         # request). Only lowercase/digits/safe qcodes — no & or uppercase.
