@@ -1,7 +1,7 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-keyring
 pkgver=0.4.0alpha1
-pkgrel=1
+pkgrel=2
 pkgdesc="NØRD DECK OS GPG public keyring for Pacman and NØRD Update manifest verification"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"

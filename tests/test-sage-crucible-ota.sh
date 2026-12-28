@@ -12,7 +12,7 @@
 #     verify baseline version + fixtures.
 #  4. Publish a signed Manifest V2 (test key) for the Sage set on a local HTTP
 #     repo; run REAL nord-updated apply (pacman -U, Btrfs snapshot, ESP backup).
-#  5. Assert: all 7 packages at 0.4.0alpha1-1; version metadata advanced to
+#  5. Assert: all 7 packages at 0.4.0alpha1-2; version metadata advanced to
 #     0.4.0-alpha.1/Sage; user channel conf PRESERVED (F1); fixtures intact;
 #     same-boot health check REFUSES completion.
 #  6. UEFI BOOT #2: new boot_id, Sage version visible, health check COMPLETED.
@@ -290,6 +290,18 @@ cat > "${TMP}/mnt/etc/pacman.d/nord-channel.conf" <<'EOF'
 SigLevel = Required DatabaseRequired
 Server = https://nord-labs.github.io/nord-deck-os/repo/beta/$arch
 EOF
+# F2 field condition (learned from the physical Deck, 2026-12-28): the ISO
+# installs these files WITHOUT a package owner. Sage now owns them — the OTA
+# must adopt them (no --overwrite), keeping a .nord-adopted backup.
+mkdir -p "${TMP}/mnt/usr/local/bin" "${TMP}/mnt/etc/sudoers.d" "${TMP}/mnt/usr/share/wayland-sessions"
+for f in nord-gaming-session nord-desktop-session nord-session-launcher nord-session-select steamos-session-select; do
+  printf '#!/bin/sh\n# v0.3 ISO-installed unowned session script\n' > "${TMP}/mnt/usr/local/bin/${f}"
+  chmod +x "${TMP}/mnt/usr/local/bin/${f}"
+done
+echo "session=gaming" > "${TMP}/mnt/etc/nord/session.conf"
+echo "# v0.3 ISO sudoers" > "${TMP}/mnt/etc/sudoers.d/nord-session"
+echo "[Desktop Entry]" > "${TMP}/mnt/usr/share/wayland-sessions/nord-gaming.desktop"
+echo "[Desktop Entry]" > "${TMP}/mnt/usr/share/wayland-sessions/nord-desktop.desktop"
 echo "KERNEL-VERSION-A" > "${TMP}/mnt/boot/vmlinuz-marker"
 
 cp "${OVMF_VARS_SRC}" "${TMP}/OVMF_VARS.fd"
@@ -412,18 +424,27 @@ start_daemon() {
 # --- 7. REAL apply: baseline -> Sage ---------------------------------------------
 start_daemon "${BOOT_ID_1}"
 "${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
-INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-1' || true)"
-[[ "${INSTALLED_B}" -eq 7 ]] || fail "Sage install: ${INSTALLED_B}/7 packages at 0.4.0alpha1-1"
+INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
+[[ "${INSTALLED_B}" -eq 7 ]] || fail "Sage install: ${INSTALLED_B}/7 packages at 0.4.0alpha1-2"
 
 # F1: version metadata advanced, user channel conf PRESERVED
 grep -q '"version": "0.4.0-alpha.1"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json version not advanced"
 grep -q '"codename": "Sage"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json codename not Sage"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "F1 REGRESSION: user channel conf clobbered by OTA!"
 [[ ! -f "${TMP}/mnt/etc/pacman.d/nord-channel.conf.pacnew" ]] || echo "  (note: .pacnew present for untouched-default comparison — acceptable)"
+# F2: unowned ISO files were ADOPTED (no --overwrite), packaged versions installed
+for f in nord-gaming-session nord-session-select steamos-session-select; do
+  [[ -f "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" ]] || fail "F2: ${f} not adopted (.nord-adopted backup missing)"
+  [[ -f "${TMP}/mnt/usr/local/bin/${f}" ]] || fail "F2: ${f} missing after adoption"
+  grep -q "v0.3 ISO-installed" "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" || fail "F2: ${f}.nord-adopted lost original content"
+done
+[[ -f "${TMP}/mnt/usr/local/bin/nord-session-select.nord-adopted" ]] || fail "F2: session-select not adopted"
+# session.conf: was unowned -> adopted; packaged version present and user-changeable
+[[ -f "${TMP}/mnt/etc/nord/session.conf" ]] || fail "session.conf missing after upgrade"
 # Fixtures after upgrade
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost after upgrade"
 grep -q "SAGE-SSH-CONFIG-PRESERVED" "${TMP}/mnt/home/deck/.ssh-config.fixture" || fail "ssh fixture lost after upgrade"
-echo "  [PASS] real pacman -U: 7/7 at 0.4.0alpha1-1, os-release advanced to Sage, USER CHANNEL PRESERVED (F1)"
+echo "  [PASS] real pacman -U: 7/7 at 0.4.0alpha1-2, os-release advanced to Sage, USER CHANNEL PRESERVED (F1)"
 
 # Same-boot health check must REFUSE
 "${UPD}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
@@ -461,11 +482,11 @@ echo "  [PASS] UEFI BOOT #3: rollback to 0.3.0-alpha.1 complete, fixtures + chan
 # --- 9. RE-APPLY Sage (mission step 21) --------------------------------------------
 start_daemon "${BOOT_ID_3}"
 "${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
-INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-1' || true)"
-[[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at 0.4.0alpha1-1"
+INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
+[[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at 0.4.0alpha1-2"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf clobbered on re-apply"
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost on re-apply"
 stop_daemon
-echo "  [PASS] Sage re-applied after rollback: 7/7 at 0.4.0alpha1-1, channel + fixtures intact"
+echo "  [PASS] Sage re-applied after rollback: 7/7 at 0.4.0alpha1-2, channel + fixtures intact"
 
 echo "=== Sage Crucible II (real baseline -> OTA -> rollback -> re-apply, zero mocks) PASSED ==="

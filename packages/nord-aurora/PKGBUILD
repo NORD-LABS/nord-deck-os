@@ -1,12 +1,13 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-aurora
 pkgver=0.4.0alpha1
-pkgrel=1
+pkgrel=2
 pkgdesc="NØRD DECK OS Aurora 2.0 Pistachio design system, shared QML modules, Control Center & Ecosystem apps"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
 license=('GPL-3.0-or-later')
 depends=('quickshell' 'qt6-declarative' 'qt6-wayland' 'nord-core')
+install=nord-aurora.install
 source=()
 
 package() {

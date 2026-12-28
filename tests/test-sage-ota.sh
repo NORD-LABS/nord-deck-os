@@ -11,7 +11,7 @@ ok()  { echo "OK: $*"; }
 
 # --- 1. pkgver/pkgrel consistency across all nord-* packages ----------------
 expected_ver="0.4.0alpha1"
-expected_rel="1"
+expected_rel="2"
 for pb in packages/nord-*/PKGBUILD; do
   name="$(basename "$(dirname "${pb}")")"
   ver="$(bash -c "source '${pb}' >/dev/null 2>&1; echo \${pkgver}")"
@@ -124,6 +124,45 @@ if find profile/airootfs -type f \( -name '*.pyc' -o -name '*.old' -o -name '*~'
   err "junk files under profile/airootfs"
 fi
 ok "airootfs free of __pycache__/*.old junk"
+
+# --- 7. F2 adoption hooks: move ONLY unowned files, never packaged/user files --
+for hook in packages/nord-core/nord-core.install packages/nord-aurora/nord-aurora.install packages/nord-recovery/nord-recovery.install; do
+  [[ -f "${hook}" ]] || err "missing adoption hook ${hook}"
+  bash -n "${hook}" || err "adoption hook ${hook} has syntax errors"
+  grep -q 'pacman -Qo' "${hook}" || err "adoption hook ${hook} does not verify ownership via pacman -Qo"
+  grep -q 'pre_install' "${hook}" || err "adoption hook ${hook} missing pre_install"
+  pkgname_hook="$(basename "${hook}" .install)"
+  grep -q "install=${pkgname_hook}.install" "packages/${pkgname_hook}/PKGBUILD" || err "${pkgname_hook} PKGBUILD does not wire install=${pkgname_hook}.install"
+done
+ok "adoption hooks present, syntactically valid, ownership-gated, wired"
+
+# Functional simulation: unowned file adopted; owned file preserved
+tmp2="$(mktemp -d)"
+fakebin="${tmp2}/bin"; mkdir -p "${fakebin}" "${tmp2}/var/log"
+# Fake pacman: reports everything EXCEPT '*/owned.conf' as unowned
+cat > "${fakebin}/pacman" <<'SH'
+#!/bin/bash
+if [[ "$1" == "-Qo" && "$2" == *owned.conf ]]; then exit 0; fi
+exit 1
+SH
+chmod +x "${fakebin}/pacman"
+mkdir -p "${tmp2}/usr/local/bin" "${tmp2}/etc/nord"
+echo OLD > "${tmp2}/usr/local/bin/nord-session-select"
+echo KEEP > "${tmp2}/etc/nord/owned.conf"
+(
+  export PATH="${fakebin}:$PATH"
+  # shellcheck disable=SC1091
+  source "${PWD}/packages/nord-core/nord-core.install"
+  # run the adoption against the sandboxed tree
+  _adopt "${tmp2}/usr/local/bin/nord-session-select"
+  _adopt "${tmp2}/etc/nord/owned.conf"
+)
+[[ ! -f "${tmp2}/usr/local/bin/nord-session-select" ]] || err "unowned file not adopted"
+[[ -f "${tmp2}/usr/local/bin/nord-session-select.nord-adopted" ]] || err "adopted file missing .nord-adopted suffix"
+[[ -f "${tmp2}/etc/nord/owned.conf" ]] || err "PACKAGED/user-owned file was moved (mission violation)"
+[[ "$(cat "${tmp2}/etc/nord/owned.conf")" == "KEEP" ]] || err "owned file content altered"
+rm -rf "${tmp2}"
+ok "adoption: unowned moved aside, owned/user files untouched"
 
 if (( fail )); then
   echo "test-sage-ota FAILED" >&2
