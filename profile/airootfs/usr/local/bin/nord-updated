@@ -1092,12 +1092,12 @@ def adopt_unowned_package_files(pkg_paths, tx_id):
             if not target.is_file():
                 raise RuntimeError(f"Refusing to adopt non-regular file: {target}")
             if str(ROOT_DIR) != "/":
-                # pacman -Qo with --root requires a RELATIVE path (absolute
-                # paths always report "no package owns" — verified empirically
-                # 2026-12-28); the root-relative dbpath is then honored.
-                q = run_cmd(["pacman", "--root", str(ROOT_DIR),
-                             "--dbpath", str(ROOT_DIR / "var/lib/pacman"),
-                             "-Qo", rel.lstrip("/")])
+                # Ownership must be answered by the TARGET database. Verified
+                # empirically (2026-12-28): 'pacman --root R -Qo <abs>' always
+                # reports "no package owns", and the relative form depends on
+                # CWD — the only robust form is --dbpath alone, no --root.
+                q = run_cmd(["pacman", "--dbpath", str(ROOT_DIR / "var/lib/pacman"),
+                             "-Qo", rel])
             else:
                 q = run_cmd(["pacman", "-Qo", rel])
             if q.returncode == 0:
