@@ -3,6 +3,16 @@
 Status legend: ✅ done · 🔄 in progress · 📋 planned
 (Only genuinely finished work is marked done.)
 
+## Phase 10 — Project Sage (v0.4.0-alpha.1, Nightly OTA) 🔄
+- [x] Phase 0 audit (baseline, architecture audit, implementation plan)
+- [x] OTA packaging fixes (F1/F2/F4/F7), `0.4.0alpha1` versioning
+- [x] Aurora 3.0 Sage theme (WCAG-verified, user theme preserved)
+- [x] Velocity III (mem profiler, conservative profiles, frame bench)
+- [x] Project Couch (BT wake + CEC backends, opt-in, validation-pending)
+- [ ] Crucible II full VM OTA + rollback validation
+- [ ] Signed Nightly OTA publication (release_seq ≥ 2)
+- [ ] Physical hardware validation of Couch & Velocity features
+
 ## Phase 1 — Bootable ISO ✅
 - [x] archiso profile with UEFI/systemd-boot
 - [x] Full gaming + desktop package set (`linux-cachyos-deckify`)
