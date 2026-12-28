@@ -333,9 +333,10 @@ HTTP_PID=$!
 for _ in $(seq 1 30); do [[ -s "${PORT_FILE}" ]] && break; sleep 0.1; done
 PORT="$(cat "${PORT_FILE}")"
 
-python3 - "${TMP}/web" "http://127.0.0.1:${PORT}" <<'PY'
+COMMIT_HEX="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+python3 - "${TMP}/web" "http://127.0.0.1:${PORT}" "${COMMIT_HEX}" <<'PY'
 import datetime, hashlib, json, pathlib, sys
-web, base = pathlib.Path(sys.argv[1]), sys.argv[2]
+web, base, commit_hex = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 repo = web / "repo/nightly/x86_64"
 now = datetime.datetime.now(datetime.timezone.utc)
 items = []
@@ -354,7 +355,7 @@ manifest = {
     "version": "0.4.0-alpha.1",
     "channel": "nightly",
     "architecture": "x86_64",
-    "commit": "sage-crucible-ii",
+    "commit": commit_hex,
     "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     "expires_utc": (now + datetime.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "min_compatible_version": "0.2.0",
