@@ -17,8 +17,10 @@ State machine of the work:
 3. ✅ Controlled physical deployment authorized; preflight read-only OK.
 4. ❌ First physical apply FAILED SAFELY (conflicting files, zero mutation).
 5. ✅ Root causes found + fixed (adoption architecture, rollback topology).
-6. 🔄 **Two-stage bootstrap validation (Crucible II rework) — IN PROGRESS.**
-7. ⏳ Crucible III (real ISO), failure injection, republish seq=4/5, physical retry.
+6. ✅ **Two-stage bootstrap validation PASSED (Crucible II rework, 4 UEFI
+   boots, zero mocks, production baseline daemon for stage A).**
+7. 🔄 **Crucible III (authentic Pistachio ISO + production daemon) — RUNNING.**
+8. ⏳ Failure injection, republish seq=4 with publish_bridge, physical retry.
 
 ## 2. Two-stage bootstrap architecture (implemented, final design)
 
