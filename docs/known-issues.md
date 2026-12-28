@@ -12,8 +12,9 @@ As of 2026-12-26 (post QEMU validation round):
 - ~~Plymouth holding the console~~ — masked in live env (f9ada7e).
 - ~~TrustAll on [omarchy]~~ — builds now verify package signatures with a
   temporary archlinux+omarchy keyring (SigLevel Required; see
-  docs/security-model.md). `[nord-local]` remains TrustAll pending a
-  project signing key (required before public distribution).
+  docs/security-model.md). **[nord-local] is signed with the production
+  NØRD LABS key since Project Aegis (2026-12-27)** — the `nord-keyring`
+  package ships the public keyring to installed systems.
 - ~~Offline install unavailable~~ — dependency closure is now staged in
   the image (`/opt/pkg-cache`).
 - ~~os-release branding~~ — live env identifies as NØRD DECK OS.
@@ -38,5 +39,6 @@ As of 2026-12-26 (post QEMU validation round):
    Galileo panel/EDID fixes).
 8. **Fortnite unplayable** — EAC Linux v2 requires Secure Boot; Deck
    firmware has none (docs/fortnite-report.md).
-9. **Live debug SSH key** — the live image carries a debug pubkey in
-   /root/.ssh (validation only; not copied to installed systems).
+9. ~~Live debug SSH key~~ — no debug keys ship in public builds (CI-enforced;
+   dev-only ephemeral injection requires `--dev-unsigned` and is removed
+   before ISO completion).

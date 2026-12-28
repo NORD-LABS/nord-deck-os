@@ -2,6 +2,13 @@
 
 ## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
 
+### sage/forge — Phase 4/6/8: code quality, docs & security re-audit
+- **F6 fixed**: stale doc claims corrected — `[nord-local]` TrustAll (signed since Aegis), live debug SSH key item, ROADMAP now carries the Project Sage phase.
+- `docs/sage/SAGE-CODE-QUALITY.md` — root-code inventory + review (no `shell=True`, no eval, argv-only subprocess), findings fixed (F1/F2/F3, ungated TDP, neovim drift), accepted-risk notes (busctl text parsing, /run rate-limit state), deliberate non-rewrites.
+- `docs/sage/SAGE-SECURITY.md` — Aegis II: existing trust model re-verified (suites green), new attack surface table with controls for every Sage addition, explicit "never done" list (no weakened checks, no new disabled mitigations, signing pinned to `B4B9 8F51 … 8B3F 8D69`).
+- `docs/sage/SAGE-ENGINEERING-GUIDE.md` — owner-educational guide: boot chain, systemd, Gaming Mode, Hyprland+Quickshell, QML↔privileged IPC (pkexec JSON vs D-Bus daemon), pacman/PKGBUILD/`backup=` semantics, GPG verification, Btrfs rollback, Secure Boot, full OTA pipeline, per-subsystem debugging. AI development disclosures preserved.
+- `docs/sage/SAGE-HARDWARE-TEST-PLAN.md` — 20+ checkbox hardware validations (wake, CEC, Velocity, OTA, Aurora) for the owner's post-install run.
+
 ### sage/couch — Phase 1: Project Couch (dock & TV)
 - **`nord-couch-backend`** (root, polkit-invoked, in `nord-core`): Bluetooth wake via BlueZ `WakeAllowed` (≥ 5.55, `busctl`, BlueZ-persisted) + USB wakeup chain arming on the adapter and parents; transport detection with BLE labeled `validation-required` (Valve-documented LCD limitation — never claimed working). HDMI-CEC via `/dev/cec*` + `cec-ctl`: adapter discovery, physical address, TV-on / active-source / standby with retry, timeout and a 6-actions/minute rate limiter (feedback-loop protection). States: `supported | unsupported | not-detected | disabled | enabled | validation-required`. **Everything defaults to disabled** (`/etc/nord/couch.json`); structured JSON event log.
 - Suspend re-arm hook (`systemd/system-sleep/99-nord-couch-wake`) + udev rule for the LCD BT module — both delegate to the backend so opt-in is enforced in exactly one place.
