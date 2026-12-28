@@ -124,6 +124,11 @@ echo "  baseline=${BASELINE_COMMIT} | head=$(git -C "${REPO_DIR}" rev-parse --sh
 
 # --- 1. Build REAL package sets: A = baseline v0.3, B = Sage HEAD -------------
 useradd -m builder 2>/dev/null || true
+# Shallow CI checkouts may lack the baseline commit — fetch it explicitly.
+if ! git -C "${REPO_DIR}" cat-file -e "${BASELINE_COMMIT}^{commit}" 2>/dev/null; then
+  git -C "${REPO_DIR}" fetch --depth=1 origin "${BASELINE_COMMIT}" >/dev/null 2>&1 || \
+    blocked "baseline commit ${BASELINE_COMMIT} unavailable (shallow clone without origin access)"
+fi
 git -C "${REPO_DIR}" worktree add --detach "${TMP}/wt-base" "${BASELINE_COMMIT}" >/dev/null
 mkdir -p "${TMP}/pkgs-a" "${TMP}/pkgs-b"
 chown -R builder:builder "${TMP}/pkgs-a" "${TMP}/pkgs-b" "${TMP}/wt-base" 2>/dev/null || true
