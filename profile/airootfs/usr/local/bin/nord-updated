@@ -992,8 +992,15 @@ def adopt_unowned_package_files(pkg_paths, tx_id):
             target = ROOT_DIR / entry.lstrip("/")
             if not target.exists() and not target.is_symlink():
                 continue
-            q = run_cmd(["pacman", "--root", str(ROOT_DIR), "-Qo", "/" + entry.lstrip("/")]) \
-                if str(ROOT_DIR) != "/" else run_cmd(["pacman", "-Qo", "/" + entry.lstrip("/")])
+            # pacman --root does NOT apply the root-relative dbpath to -Qo
+            # queries (verified 2026-12-28): pass --dbpath explicitly or the
+            # host database is queried and owned files look unowned.
+            if str(ROOT_DIR) != "/":
+                q = run_cmd(["pacman", "--root", str(ROOT_DIR),
+                             "--dbpath", str(ROOT_DIR / "var/lib/pacman"),
+                             "-Qo", "/" + entry.lstrip("/")])
+            else:
+                q = run_cmd(["pacman", "-Qo", "/" + entry.lstrip("/")])
             if q.returncode == 0:
                 continue  # package-owned: pacman handles it (backup/merge)
             adopted_path = target.with_name(target.name + ".nord-adopted")
