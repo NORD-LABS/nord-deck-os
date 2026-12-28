@@ -1,7 +1,7 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-core
 pkgver=0.4.0alpha1
-pkgrel=1
+pkgrel=2
 pkgdesc="NØRD DECK OS core hardware backends, adaptive profiles, preferences, and controller input"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
@@ -10,6 +10,7 @@ depends=('python' 'jq' 'brightnessctl' 'power-profiles-daemon' 'python-evdev')
 # Sage F2: session.conf is rewritten by nord-session-select at runtime — never
 # clobber the user's selected session on package upgrade.
 backup=('etc/nord/session.conf')
+install=nord-core.install
 source=()
 
 package() {

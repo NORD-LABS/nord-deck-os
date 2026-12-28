@@ -1,12 +1,13 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-recovery
 pkgver=0.4.0alpha1
-pkgrel=1
+pkgrel=2
 pkgdesc="NØRD DECK OS Btrfs, ESP, and desktop rollback recovery utilities"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
 license=('GPL-3.0-or-later')
 depends=('bash' 'btrfs-progs' 'tar' 'zstd' 'rsync')
+install=nord-recovery.install
 source=()
 
 package() {
