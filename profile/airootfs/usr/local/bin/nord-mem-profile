@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — nord-mem-profile (Project Velocity III).
+
+Reproducible memory profiler: PSS (proportional set size) + RSS per process,
+system totals, and top consumers. Two measurement modes:
+
+  clean   — label for measurements taken on a freshly booted desktop with no
+            user applications running (target reference mode).
+  normal  — label for measurements taken under representative daily use.
+
+The mode is a *label* recorded in the report so results cannot be mixed up;
+the tool itself never fabricates a "clean" state. Processes whose smaps are
+unreadable (permission) are reported with pss_kib=null and counted, never
+silently zeroed.
+
+Usage:
+  nord-mem-profile [--mode clean|normal] [--json] [--top N]
+"""
+import argparse
+import json
+import os
+import pathlib
+import sys
+import time
+
+
+def read_int(path):
+    try:
+        return int(pathlib.Path(path).read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+
+
+def meminfo():
+    out = {}
+    try:
+        for line in pathlib.Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            parts = v.strip().split()
+            if parts and parts[0].lstrip("-").isdigit():
+                out[k] = int(parts[0])
+    except Exception:
+        pass
+    return out
+
+
+def pss_from_smaps_rollup(pid):
+    """PSS from /proc/<pid>/smaps_rollup (Linux >= 4.14). None if unreadable."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1])
+        return 0
+    except Exception:
+        return None
+
+
+def rss_from_status(pid):
+    try:
+        with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+        return 0
+    except Exception:
+        return None
+
+
+def collect(mode, top):
+    procs = []
+    unreadable = 0
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            comm = pathlib.Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
+        except Exception:
+            continue  # exited mid-scan
+        pss = pss_from_smaps_rollup(pid)
+        rss = rss_from_status(pid)
+        if pss is None:
+            unreadable += 1
+        procs.append({"pid": pid, "name": comm, "pss_kib": pss, "rss_kib": rss})
+
+    mi = meminfo()
+    total = mi.get("MemTotal", 0)
+    avail = mi.get("MemAvailable", 0)
+    pss_known = [p for p in procs if p["pss_kib"] is not None]
+    by_pss = sorted(pss_known, key=lambda p: p["pss_kib"], reverse=True)[:top]
+
+    return {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "mode": mode,
+        "kernel": os.uname().release,
+        "memory": {
+            "total_mib": round(total / 1024, 1),
+            "available_mib": round(avail / 1024, 1),
+            "used_mib": round((total - avail) / 1024, 1),
+            "swap_total_mib": round(mi.get("SwapTotal", 0) / 1024, 1),
+            "swap_used_mib": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024, 1),
+        },
+        "process_count": len(procs),
+        "processes_pss_unreadable": unreadable,
+        "pss_sum_mib_known": round(sum(p["pss_kib"] for p in pss_known) / 1024, 1),
+        "top": [
+            {
+                "pid": p["pid"],
+                "name": p["name"],
+                "pss_mib": round(p["pss_kib"] / 1024, 1),
+                "rss_mib": round((p["rss_kib"] or 0) / 1024, 1),
+            }
+            for p in by_pss
+        ],
+        "processes": procs,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="nord-mem-profile")
+    ap.add_argument("--mode", choices=["clean", "normal"], default="normal",
+                    help="measurement context label (clean = fresh boot, no user apps)")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--top", type=int, default=15)
+    args = ap.parse_args()
+    report = collect(args.mode, args.top)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        m = report["memory"]
+        print(f"nord-mem-profile [{report['mode']}] {report['timestamp_utc']}")
+        print(f"RAM used: {m['used_mib']} / {m['total_mib']} MiB "
+              f"(swap {m['swap_used_mib']} / {m['swap_total_mib']} MiB)")
+        print(f"processes: {report['process_count']} "
+              f"(PSS unreadable: {report['processes_pss_unreadable']})")
+        print(f"PSS sum (readable): {report['pss_sum_mib_known']} MiB")
+        for p in report["top"]:
+            print(f"  {p['pss_mib']:>8} MiB PSS  {p['rss_mib']:>8} MiB RSS  {p['name']} ({p['pid']})")
+
+
+if __name__ == "__main__":
+    main()

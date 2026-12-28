@@ -5,7 +5,14 @@ Commands:
   nord-velocity benchmark [--json]
   nord-velocity shader-cache status|clean
   nord-velocity game-profile list|set <appid> <tdp_w> <power_profile> <fps_cap>|apply <appid>
+  nord-velocity profile list|current|battery-saver|balanced|performance|docked
+  nord-velocity boot-audit
   nord-velocity wallpaper-guard [--once]
+
+Velocity III additions are conservative and reversible: profiles never exceed
+Valve's stock 15 W TDP ceiling, never touch thermal/fan control, and refuse
+TDP writes on non-Deck hardware or without root. Telemetry reports null
+("Unavailable") for anything the hardware does not expose — never fake zeros.
 """
 import argparse
 import json
@@ -29,6 +36,11 @@ def read_text(path):
         return pathlib.Path(path).read_text(encoding="utf-8").strip()
     except Exception:
         return ""
+
+
+def read_int(path):
+    raw = read_text(path)
+    return int(raw) if raw.lstrip("-").isdigit() else None
 
 
 def collect_benchmark():
@@ -74,6 +86,8 @@ def collect_benchmark():
         "battery_status": bat_status or "Unknown",
         "power_watts": round(int(bat_power) / 1_000_000, 2) if bat_power.isdigit() else None,
         "gpu_busy_pct": int(gpu_busy) if gpu_busy.isdigit() else None,
+        "telemetry": collect_extended_telemetry(),
+        "velocity_profile": current_profile(),
     }
 
 
@@ -89,6 +103,171 @@ def dir_size_bytes(path):
             except OSError:
                 pass
     return total
+
+
+# --- Project Velocity III: conservative performance profiles -------------------
+# Every profile is reversible (power-profiles-daemon + optional ryzenadj TDP) and
+# gated on detected hardware. TDP ceilings never exceed Valve's stock 15 W.
+# Thermal protections (jupiter-fan-control, kernel throttling) are NEVER touched.
+PROFILES = {
+    "battery-saver": {"ppd": "power-saver", "tdp_w": 7},
+    "balanced": {"ppd": "balanced", "tdp_w": 10},
+    "performance": {"ppd": "performance", "tdp_w": 15},
+    "docked": {"ppd": "performance", "tdp_w": 15},
+}
+
+
+def detect_hardware():
+    """Return (is_deck, description). Deck detection via DMI; never assumed."""
+    vendor = read_text("/sys/class/dmi/id/sys_vendor")
+    product = read_text("/sys/class/dmi/id/product_name")
+    board = read_text("/sys/class/dmi/id/board_name")
+    blob = " ".join([vendor, product, board]).lower()
+    is_deck = "valve" in blob and ("jupiter" in blob or "galileo" in blob)
+    return is_deck, (f"{vendor} {product} {board}".strip() or "unknown")
+
+
+def is_docked():
+    """Any connected non-eDP DRM connector means an external display is attached."""
+    drm = pathlib.Path("/sys/class/drm")
+    try:
+        for status in drm.glob("card*-*/status"):
+            name = status.parent.name
+            if name.split("-", 1)[1].startswith("eDP"):
+                continue
+            if read_text(status) == "connected":
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def profile_state_path():
+    if os.geteuid() == 0:
+        return pathlib.Path("/etc/nord/velocity-profile.json")
+    p = pathlib.Path.home() / ".config" / "nord" / "velocity-profile.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def cmd_profile(args):
+    is_deck, desc = detect_hardware()
+    if args.p_action == "list":
+        print(json.dumps({
+            "profiles": PROFILES,
+            "hardware_detected": desc,
+            "steam_deck": is_deck,
+            "docked": is_docked(),
+            "current": current_profile(),
+        }, indent=2))
+        return
+    if args.p_action == "current":
+        print(json.dumps(current_profile(), indent=2))
+        return
+    name = args.p_action
+    prof = PROFILES[name]
+    result = {"profile": name, "hardware_detected": desc, "steam_deck": is_deck,
+              "applied": [], "skipped": []}
+    # 1. power-profiles-daemon (always safe, reversible)
+    if shutil.which("powerprofilesctl"):
+        r = subprocess.run(["powerprofilesctl", "set", prof["ppd"]],
+                           capture_output=True, text=True, check=False)
+        (result["applied"] if r.returncode == 0 else result["skipped"]).append(
+            f"powerprofilesctl set {prof['ppd']}" + ("" if r.returncode == 0 else f" (rc={r.returncode})"))
+    else:
+        result["skipped"].append("powerprofilesctl not found")
+    # 2. RyzenAdj TDP — ONLY on detected Steam Deck hardware, as root, never above 15 W
+    tdp = min(15, max(3, prof["tdp_w"]))
+    if not is_deck:
+        result["skipped"].append("ryzenadj TDP: not a detected Steam Deck (refusing)")
+    elif os.geteuid() != 0:
+        result["skipped"].append("ryzenadj TDP: requires root (refusing)")
+    elif not shutil.which("ryzenadj"):
+        result["skipped"].append("ryzenadj TDP: ryzenadj not installed")
+    else:
+        mw = tdp * 1000
+        r = subprocess.run(["ryzenadj", f"--stapm-limit={mw}", f"--fast-limit={mw}",
+                            f"--slow-limit={mw}"], capture_output=True, text=True, check=False)
+        (result["applied"] if r.returncode == 0 else result["skipped"]).append(
+            f"ryzenadj {tdp} W" + ("" if r.returncode == 0 else f" (rc={r.returncode})"))
+    state = {"profile": name, "tdp_w": tdp, "ppd": prof["ppd"],
+             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    try:
+        profile_state_path().write_text(json.dumps(state, indent=2), encoding="utf-8")
+    except OSError:
+        result["skipped"].append("state persist failed (read-only?)")
+    print(json.dumps(result, indent=2))
+
+
+def current_profile():
+    p = profile_state_path()
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"profile": "balanced", "note": "default (no profile applied yet)"}
+
+
+def cmd_boot_audit():
+    """Read-only boot performance diagnostics. Never disables any service."""
+    out = {
+        "systemd_analyze": cmd_out(["systemd-analyze"]),
+        "critical_chain": cmd_out(["systemd-analyze", "critical-chain"]).splitlines(),
+        "blame_top10": cmd_out(["systemd-analyze", "blame"]).splitlines()[:10],
+        "networkmanager_wait_online": {
+            "enabled": cmd_out(["systemctl", "is-enabled", "NetworkManager-wait-online.service"]),
+            "active": cmd_out(["systemctl", "is-active", "NetworkManager-wait-online.service"]),
+        },
+        "note": "Read-only audit. Masking NetworkManager-wait-online is only safe "
+                "after verifying no boot-critical unit requires network readiness.",
+    }
+    print(json.dumps(out, indent=2))
+
+
+def collect_extended_telemetry():
+    """Cheap telemetry for the Performance app. Null when unavailable — never 0."""
+    tel = {"cpu_busy_pct": None, "temps_c": {}, "fan_rpm": None, "disk_root_free_gib": None}
+    # CPU busy: two cheap /proc/stat samples 100 ms apart
+    def cpu_times():
+        try:
+            parts = pathlib.Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0].split()[1:]
+            vals = [int(x) for x in parts[:8]]
+            idle = vals[3] + vals[4]
+            total = sum(vals)
+            return idle, total
+        except Exception:
+            return None, None
+
+    i1, t1 = cpu_times()
+    if i1 is not None:
+        time.sleep(0.1)
+        i2, t2 = cpu_times()
+        if t2 is not None and t2 > t1:
+            busy = 1.0 - ((i2 - i1) / (t2 - t1))
+            tel["cpu_busy_pct"] = round(busy * 100, 1)
+    # hwmon temps / fan (jupiter EC, k10temp, amdgpu)
+    try:
+        for hw in pathlib.Path("/sys/class/hwmon").iterdir():
+            name = read_text(hw / "name")
+            if not name:
+                continue
+            if name in ("jupiter", "k10temp", "amdgpu", "acpitz"):
+                t = read_int(hw / "temp1_input")
+                if t is not None:
+                    tel["temps_c"][name] = round(t / 1000, 1)
+                f = read_int(hw / "fan1_input")
+                if f is not None:
+                    tel["fan_rpm"] = f
+    except Exception:
+        pass
+    # root filesystem free space
+    try:
+        st = os.statvfs("/")
+        tel["disk_root_free_gib"] = round((st.f_bavail * st.f_frsize) / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return tel
 
 
 def shader_cache_paths():
@@ -200,6 +379,13 @@ def main():
     p_wg = sub.add_parser("wallpaper-guard")
     p_wg.add_argument("--once", action="store_true")
 
+    p_prof = sub.add_parser("profile")
+    p_prof.add_argument("p_action",
+                        choices=["list", "current", "battery-saver", "balanced",
+                                 "performance", "docked"])
+
+    sub.add_parser("boot-audit")
+
     args = parser.parse_args()
     if args.cmd == "benchmark":
         res = collect_benchmark()
@@ -208,6 +394,10 @@ def main():
         cmd_shader_cache(args.action)
     elif args.cmd == "game-profile":
         cmd_game_profile(args)
+    elif args.cmd == "profile":
+        cmd_profile(args)
+    elif args.cmd == "boot-audit":
+        cmd_boot_audit()
     elif args.cmd == "wallpaper-guard":
         if args.once:
             print(json.dumps(wallpaper_guard_tick()))

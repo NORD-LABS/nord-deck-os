@@ -14,8 +14,12 @@ ShellRoot {
   property bool zramActive: false
   property string powerProfile: "balanced"
   property string bootSummary: "--"
-  property string gpuBusy: "N/A"
-  property string powerWatts: "N/A"
+  property string gpuBusy: "Indisponible"
+  property string powerWatts: "Indisponible"
+  property string cpuBusy: "Indisponible"
+  property string fanRpm: "Indisponible"
+  property string diskFree: "Indisponible"
+  property string tempsText: "Indisponible"
   property int tdpWatts: 15
   property string kernelVer: "--"
 
@@ -33,10 +37,21 @@ ShellRoot {
           app.memTotal = d.memory ? d.memory.total_mib : 0
           app.swapTotal = d.memory ? d.memory.swap_total_mib : 0
           app.zramActive = Boolean(d.zram_active)
-          app.powerProfile = d.power_profile || "balanced"
+          app.powerProfile = (d.velocity_profile && d.velocity_profile.profile) || "balanced"
           app.bootSummary = d.boot_summary || "--"
-          app.gpuBusy = (d.gpu_busy_pct !== null && d.gpu_busy_pct !== undefined) ? (d.gpu_busy_pct + "%") : "N/A"
-          app.powerWatts = (d.power_watts !== null && d.power_watts !== undefined) ? (d.power_watts + " W") : "N/A"
+          app.gpuBusy = (d.gpu_busy_pct !== null && d.gpu_busy_pct !== undefined) ? (d.gpu_busy_pct + "%") : "Indisponible"
+          app.powerWatts = (d.power_watts !== null && d.power_watts !== undefined) ? (d.power_watts + " W") : "Indisponible"
+          var t = d.telemetry || {}
+          app.cpuBusy = (t.cpu_busy_pct !== null && t.cpu_busy_pct !== undefined) ? (t.cpu_busy_pct + "%") : "Indisponible"
+          app.fanRpm = (t.fan_rpm !== null && t.fan_rpm !== undefined) ? (t.fan_rpm + " RPM") : "Indisponible"
+          app.diskFree = (t.disk_root_free_gib !== null && t.disk_root_free_gib !== undefined) ? (t.disk_root_free_gib + " GiB libres") : "Indisponible"
+          if (t.temps_c && Object.keys(t.temps_c).length > 0) {
+            var parts = []
+            for (var k in t.temps_c) parts.push(k + " " + t.temps_c[k] + " °C")
+            app.tempsText = parts.join("  ·  ")
+          } else {
+            app.tempsText = "Indisponible"
+          }
           app.kernelVer = d.kernel || "--"
         } catch (e) {}
       }
@@ -93,43 +108,41 @@ ShellRoot {
               Layout.fillWidth: true
               spacing: NordTokens.spaceSM
               NordBadge { text: "RAM " + Math.round(app.memUsed) + " / " + Math.round(app.memTotal) + " MiB"; tone: "accent" }
+              NordBadge { text: "CPU " + app.cpuBusy; tone: "neutral" }
               NordBadge { text: "GPU " + app.gpuBusy; tone: "neutral" }
               NordBadge { text: "Conso " + app.powerWatts; tone: "neutral" }
             }
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: NordTokens.spaceSM
+              NordBadge { text: "Temp " + app.tempsText; tone: "neutral" }
+              NordBadge { text: "Ventilateur " + app.fanRpm; tone: "neutral" }
+              NordBadge { text: "Disque " + app.diskFree; tone: "neutral" }
+            }
           }
 
           NordSectionCard {
-            title: "Profil énergétique système"
+            title: "Profil système (Velocity III)"
+            subtitle: "Conservateur et réversible — TDP ≤ 15 W, protections thermiques Valve préservées. Le TDP n'est appliqué que sur Steam Deck détecté."
             NordSegmentedControl {
               currentValue: app.powerProfile
               options: [
-                { value: "power-saver", label: "Économie (Eco)" },
-                { value: "balanced", label: "Équilibré (Balanced)" },
-                { value: "performance", label: "Performance" }
+                { value: "battery-saver", label: "Économie" },
+                { value: "balanced", label: "Équilibré" },
+                { value: "performance", label: "Performance" },
+                { value: "docked", label: "Docké" }
               ]
               onSelected: function(v) {
                 app.powerProfile = v
-                app.runCmd(["powerprofilesctl", "set", v])
+                app.runCmd(["pkexec", "/usr/local/bin/nord-velocity", "profile", v])
               }
             }
           }
 
           NordSectionCard {
-            title: "Limite TDP APU (Steam Deck 3–15 W)"
-            subtitle: "Appliqué via ryzenadj (nécessite authentification root)."
-            NordSlider {
-              title: "Plafond TDP"
-              value: app.tdpWatts
-              minValue: 3
-              maxValue: 15
-              step: 1
-              suffix: " W"
-              onValueCommitted: function(w) {
-                app.tdpWatts = w
-                var mw = String(w * 1000)
-                app.runCmd(["pkexec", "ryzenadj", "--stapm-limit=" + mw, "--fast-limit=" + mw, "--slow-limit=" + mw])
-              }
-            }
+            title: "TDP APU"
+            subtitle: "Le réglage TDP manuel est désormais intégré aux profils Velocity III (ci-dessus) — appliqué uniquement sur Steam Deck détecté, plafonné à 15 W, réversible. Les protections thermiques Valve restent actives."
+            NordBadge { text: "Géré par profil — 3 à 15 W selon profil"; tone: "neutral" }
           }
 
           NordSectionCard {

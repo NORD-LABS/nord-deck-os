@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — nord-frame-bench (Project Velocity III).
+
+Repeatable frame-pacing benchmark harness. Two modes:
+
+  run <cmd...>     Run a workload (ideally via mangohud) and afterwards analyze
+                   the MangoHud log it produced.
+  analyze <log>    Analyze an existing MangoHud CSV log.
+
+Metrics: average FPS, 1% lows, 0.1% lows (worst-slice method), P95/P99 frame
+times, frame-time variance, and stutter count (frames slower than 2x median).
+
+HONESTY CLAUSE: numbers produced inside QEMU/KVM describe the VM, never the
+Steam Deck. Every report carries an "environment" block and the caller must
+label hardware results vs VM results. Do not extrapolate FPS or battery life.
+
+MangoHud log format: CSV, first line "os,cpu,gpu,ram,kernel,driver,...",
+second line header containing "fps" and "frametime" columns.
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+
+
+def percentile(sorted_vals, pct):
+    if not sorted_vals:
+        return None
+    k = (len(sorted_vals) - 1) * (pct / 100.0)
+    lo = math.floor(k)
+    hi = math.ceil(k)
+    if lo == hi:
+        return sorted_vals[int(k)]
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (k - lo)
+
+
+def worst_slice_lows(frametimes_ms, fraction):
+    """Average FPS over the worst `fraction` of frames (classic 1%/0.1% low)."""
+    if not frametimes_ms:
+        return None
+    n = max(1, int(len(frametimes_ms) * fraction))
+    worst = sorted(frametimes_ms, reverse=True)[:n]
+    avg_ms = sum(worst) / len(worst)
+    return round(1000.0 / avg_ms, 2) if avg_ms > 0 else None
+
+
+def parse_mangohud_log(path):
+    """Return (frametimes_ms, meta). Tolerant to MangoHud header variants."""
+    frametimes = []
+    meta = {}
+    with open(path, newline="", encoding="utf-8", errors="replace") as fh:
+        lines = [l for l in fh.read().splitlines() if l.strip()]
+    if not lines:
+        raise ValueError("empty log")
+    # MangoHud writes optional system-info key/value lines before the real CSV
+    # header (the first line containing an 'fps' column). Scan forward.
+    idx = None
+    for i, line in enumerate(lines):
+        cols = [c.strip().lower() for c in line.split(",")]
+        if "fps" in cols:
+            idx = i
+            break
+    if idx is None:
+        raise ValueError("no 'fps' column in log header")
+    if idx >= 2:
+        keys = [k.strip() for k in lines[0].split(",")]
+        vals = [v.strip() for v in lines[1].split(",")]
+        meta = dict(zip(keys, vals))
+    header = [h.strip().lower() for h in lines[idx].split(",")]
+    fps_col = header.index("fps")
+    ft_col = header.index("frametime") if "frametime" in header else None
+    for row in csv.reader(lines[idx + 1:]):
+        if len(row) <= fps_col:
+            continue
+        try:
+            if ft_col is not None and len(row) > ft_col:
+                frametimes.append(float(row[ft_col]))
+            else:
+                fps = float(row[fps_col])
+                if fps > 0:
+                    frametimes.append(1000.0 / fps)
+        except ValueError:
+            continue
+    return frametimes, meta
+
+
+def analyze(path):
+    frametimes, meta = parse_mangohud_log(path)
+    if not frametimes:
+        raise ValueError("no frame samples parsed")
+    s = sorted(frametimes)
+    n = len(s)
+    mean = sum(s) / n
+    var = sum((x - mean) ** 2 for x in s) / n
+    median = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+    stutter = sum(1 for x in s if x > 2 * median)
+    fps_list = [1000.0 / x for x in s if x > 0]
+    avg_fps = 1000.0 / mean if mean > 0 else None
+    return {
+        "log": str(path),
+        "samples": n,
+        "avg_fps": round(avg_fps, 2) if avg_fps else None,
+        "min_fps": round(min(fps_list), 2) if fps_list else None,
+        "low_1pct_fps": worst_slice_lows(frametimes, 0.01),
+        "low_01pct_fps": worst_slice_lows(frametimes, 0.001),
+        "frametime_ms": {
+            "mean": round(mean, 3),
+            "median": round(median, 3),
+            "p95": round(percentile(s, 95), 3),
+            "p99": round(percentile(s, 99), 3),
+            "variance": round(var, 3),
+        },
+        "stutter_frames_gt_2x_median": stutter,
+        "system_meta": meta,
+        "environment": detect_env(),
+    }
+
+
+def detect_env():
+    """Label the measurement environment. VM results are NOT hardware results."""
+    env = {
+        "kernel": platform.release(),
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "virtualization": "unknown",
+        "hardware_validated": False,
+    }
+    try:
+        prod = open("/sys/class/dmi/id/product_name", encoding="utf-8").read().strip()
+        env["dmi_product"] = prod
+        virt = {"KVM", "QEMU", "VirtualBox", "VMware", "Bochs", "Standard PC"}
+        env["virtualization"] = "vm" if any(v.lower() in prod.lower() for v in virt) else "physical"
+    except Exception:
+        pass
+    if env["virtualization"] == "vm":
+        env["warning"] = "VM measurement: never extrapolate Steam Deck FPS or battery life from these numbers."
+    return env
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="nord-frame-bench")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_run = sub.add_parser("run")
+    p_run.add_argument("workload", nargs=argparse.REMAINDER,
+                       help="workload command (wrap with mangohud yourself if desired)")
+    p_an = sub.add_parser("analyze")
+    p_an.add_argument("log")
+    args = ap.parse_args()
+
+    if args.cmd == "analyze":
+        print(json.dumps(analyze(args.log), indent=2))
+        return
+
+    if not args.workload:
+        sys.exit("run: missing workload command")
+    mh = shutil.which("mangohud")
+    log_dir = os.environ.get("MANGOHUD_OUTPUT_FOLDER", os.path.expanduser("~/mangohud-logs"))
+    os.makedirs(log_dir, exist_ok=True)
+    before = set(os.listdir(log_dir))
+    cmd = ([mh] if mh else []) + args.workload
+    env = dict(os.environ)
+    if mh:
+        env.setdefault("MANGOHUD_CONFIG", "fps,frametime,log_duration=0")
+    started = time.time()
+    rc = subprocess.call(cmd, env=env)
+    elapsed = round(time.time() - started, 2)
+    after = set(os.listdir(log_dir))
+    new_logs = sorted(after - before)
+    result = {
+        "workload": args.workload,
+        "mangohud": bool(mh),
+        "exit_code": rc,
+        "elapsed_s": elapsed,
+        "environment": detect_env(),
+    }
+    if new_logs and mh:
+        newest = max((os.path.join(log_dir, f) for f in new_logs), key=os.path.getmtime)
+        result["analysis"] = analyze(newest)
+    else:
+        result["analysis"] = None
+        result["note"] = "no MangoHud log produced (mangohud missing or workload did not render); wall-clock only"
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
