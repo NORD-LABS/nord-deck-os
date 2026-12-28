@@ -1,0 +1,8 @@
+{
+  "name": "NØRD DECK OS",
+  "version": "0.4.0-alpha.1",
+  "codename": "Sage",
+  "channel": "stable",
+  "arch": "x86_64",
+  "hardware": "jupiter"
+}

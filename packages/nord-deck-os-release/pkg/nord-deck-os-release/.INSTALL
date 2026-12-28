@@ -1,0 +1,79 @@
+#!/bin/bash
+# nord-deck-os-release.install — Sage F1 channel/version preservation.
+#
+# Scenarios on upgrade:
+#  1. User never touched the files  -> pacman already replaced them with the new
+#     package version. Nothing to do.
+#  2. User changed channel via nord-update -> on-disk nord-channel.conf differs
+#     from the old package version -> pacman keeps it and writes the new default
+#     as .pacnew. We must NOT touch the live file.
+#  3. User edited os-release.json -> same .pacnew situation; we merge the NEW
+#     version/codename into the preserved file while keeping every user key
+#     (incl. channel), then drop the .pacnew. This fixes stale version metadata
+#     without ever clobbering user choices.
+#
+# Idempotent, logged, and safe to run on every transaction.
+# NORD_ROOT overrides the filesystem root for tests (default: /).
+
+set -u
+
+ROOT="${NORD_ROOT:-}"
+log() { printf 'nord-deck-os-release: %s\n' "$*"; }
+
+merge_os_release_pacnew() {
+  local live="${ROOT}/etc/nord/os-release.json"
+  local pacnew="${live}.pacnew"
+  [[ -f "${pacnew}" ]] || return 0
+  [[ -f "${live}" ]] || { mv "${pacnew}" "${live}"; log "adopted ${pacnew} (no live file)"; return 0; }
+  if ! command -v python3 >/dev/null 2>&1; then
+    # Never break a pacman transaction over a metadata merge: keep both files.
+    log "WARNING: python3 unavailable — keeping ${pacnew} for manual merge"
+    return 0
+  fi
+  python3 - "${live}" "${pacnew}" <<'PY'
+import json, sys
+live_path, pacnew_path = sys.argv[1], sys.argv[2]
+try:
+    live = json.loads(open(live_path, encoding="utf-8").read())
+    new = json.loads(open(pacnew_path, encoding="utf-8").read())
+except Exception as exc:
+    print(f"nord-deck-os-release: WARNING: cannot parse os-release.json ({exc}); keeping both files", file=sys.stderr)
+    sys.exit(0)
+merged = dict(new)                      # new version/codename/arch/hardware
+merged.update(live)                     # preserve ALL user keys (channel, custom)
+for key in ("version", "codename"):     # ...but always advance release metadata
+    if key in new:
+        merged[key] = new[key]
+with open(live_path, "w", encoding="utf-8") as fh:
+    json.dump(merged, fh, indent=2, ensure_ascii=False)
+    fh.write("\n")
+print(f"nord-deck-os-release: merged version={merged.get('version')} codename={merged.get('codename')} into preserved os-release.json (channel kept: {merged.get('channel')})")
+PY
+  rm -f "${pacnew}"
+  log "removed ${pacnew} after merge"
+}
+
+seed_channel_conf() {
+  local live="${ROOT}/etc/pacman.d/nord-channel.conf"
+  # Seed only when absent (e.g. file deleted manually). Never overwrite an
+  # existing file — user channel selection is owned by nord-updated.
+  if [[ ! -f "${live}" && -f "${live}.pacnew" ]]; then
+    mv "${live}.pacnew" "${live}"
+    log "seeded ${live} from .pacnew (file was absent)"
+  fi
+}
+
+post_install() {
+  seed_channel_conf
+  merge_os_release_pacnew
+}
+
+post_upgrade() {
+  seed_channel_conf
+  merge_os_release_pacnew
+}
+
+# Allow tests to source this file and call functions directly.
+if [[ "${BASH_SOURCE[0]}" == "${0}" && -n "${1:-}" ]]; then
+  "$@"
+fi
