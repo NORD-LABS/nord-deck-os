@@ -36,6 +36,14 @@ fail()    { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # Containers run as root against a host-owned checkout; allow git operations.
 git config --global --add safe.directory "${REPO_DIR}" 2>/dev/null || true
 
+# Ensure loop device nodes exist (privileged containers may lack them).
+if command -v losetup >/dev/null 2>&1; then
+  for i in $(seq 0 15); do
+    [[ -b "/dev/loop${i}" ]] || mknod "/dev/loop${i}" b 7 "${i}" 2>/dev/null || true
+  done
+  [[ -c /dev/loop-control ]] || mknod /dev/loop-control c 10 237 2>/dev/null || true
+fi
+
 for cmd in qemu-system-x86_64 sfdisk mkfs.vfat mkfs.btrfs btrfs losetup pacman pacman-key gpg jq cpio gzip zstd tar makepkg git python3; do
   command -v "${cmd}" >/dev/null 2>&1 || blocked "Missing required tool: ${cmd}"
 done
