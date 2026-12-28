@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — nord-couch-backend (Project Couch).
+
+Root-privileged backend for the dock & TV experience: Bluetooth controller
+wake-from-suspend (opt-in, per device) and HDMI-CEC television control.
+Consumed by the NØRD Connect QML app via JSON on stdout; invoked through
+polkit (pkexec) from the session.
+
+Grounding (see docs/bluetooth-wake-brief.md and docs/hdmi-cec-brief.md):
+- BlueZ org.bluez.Device1.WakeAllowed (>= 5.55) programs the kernel
+  REMOTE_WAKEUP flag for HID-profile devices; persisted by BlueZ itself.
+- The BT adapter's USB node and its parent chain must have power/wakeup
+  enabled before every suspend (re-armed via systemd-sleep hook).
+- On the Steam Deck LCD, BR/EDR (classic HID) controllers are the wake
+  candidates; BLE controllers are a Valve-documented known issue on LCD.
+  We therefore DETECT transport and label BLE devices "validation-required",
+  never "supported".
+- HDMI-CEC goes through /dev/cec* (kernel CEC framework) driven with
+  cec-ctl (v4l-utils). No CEC adapter found => "not-detected". CEC support
+  of any specific dock or TV is never claimed without physical validation.
+
+Capability states (shared schema for the QML frontend):
+  supported | unsupported | not-detected | disabled | enabled |
+  validation-required
+
+Everything is opt-in: the shipped default config has enabled=false.
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+CONF_PATH = pathlib.Path(os.environ.get("NORD_COUCH_CONF", "/etc/nord/couch.json"))
+STATE_PATH = pathlib.Path(os.environ.get("NORD_COUCH_STATE", "/run/nord-couch.json"))
+LOG_PATH = pathlib.Path(os.environ.get("NORD_COUCH_LOG", "/var/log/nord-couch.log"))
+# Testability overrides (production defaults are the real kernel paths).
+SYSFS_ROOT = pathlib.Path(os.environ.get("NORD_COUCH_SYSFS", "/sys"))
+DEV_ROOT = pathlib.Path(os.environ.get("NORD_COUCH_DEV", "/dev"))
+
+DEFAULT_CONF = {
+    "bluetooth_wake": {
+        "enabled": False,
+        "only_when_docked": False,
+        "respect_bt_powered": True,
+        "controllers": {},   # MAC -> {"wake_allowed": bool, "name": str}
+    },
+    "hdmi_cec": {
+        "tv_power": False,        # allow "TV on / active source" actions
+        "tv_standby": False,      # separate explicit opt-in for standby
+        "remote_input": False,    # reserved: cec-follower input passthrough
+        "adapter": None,          # preferred /dev/cecX (None = auto)
+        "max_actions_per_minute": 6,
+    },
+}
+
+
+def log_event(level, event, details=None):
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "level": level, "event": event, "details": details or {},
+    }
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def run_cmd(args, timeout=10):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except Exception as exc:
+        return 127, "", str(exc)
+
+
+def load_conf():
+    conf = json.loads(json.dumps(DEFAULT_CONF))
+    if CONF_PATH.is_file():
+        try:
+            user = json.loads(CONF_PATH.read_text(encoding="utf-8"))
+            for section in ("bluetooth_wake", "hdmi_cec"):
+                if isinstance(user.get(section), dict):
+                    conf[section].update(user[section])
+        except Exception as exc:
+            log_event("error", "conf_parse_failed", {"error": str(exc)})
+    return conf
+
+
+def save_conf(conf):
+    CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONF_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(conf, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(CONF_PATH)
+
+
+# --------------------------------------------------------------------------
+# Bluetooth wake
+# --------------------------------------------------------------------------
+
+def bt_adapters():
+    """List hci adapters from sysfs."""
+    adapters = []
+    bt = SYSFS_ROOT / "class/bluetooth"
+    if bt.is_dir():
+        for hci in bt.iterdir():
+            adapters.append(hci.name)
+    return sorted(adapters)
+
+
+def bt_usb_device(hci):
+    """Resolve the USB device backing an hci adapter, e.g. '1-3'."""
+    dev = SYSFS_ROOT / f"class/bluetooth/{hci}/device"
+    try:
+        real = dev.resolve()
+    except OSError:
+        return None
+    node = real
+    while node != node.parent:
+        if (node / "idVendor").exists() and (node / "idProduct").exists():
+            return node.name
+        node = node.parent
+    return None
+
+
+def usb_wakeup_chain(usb_dev):
+    """[ (sysfs_node_name, wakeup_state) ... ] from device up to root hub."""
+    chain = []
+    node = (SYSFS_ROOT / "bus/usb/devices") / usb_dev if usb_dev else None
+    if not node or not node.exists():
+        return chain
+    while node != node.parent:
+        wake = node / "power" / "wakeup"
+        if (node / "idVendor").exists() and wake.exists():
+            chain.append((node.name, wake.read_text().strip()))
+        node = node.parent
+    return chain
+
+
+def arm_usb_wakeup(usb_dev, enable=True):
+    """Enable power/wakeup on the BT USB device and its parent chain.
+    Root-only. Returns list of nodes actually changed."""
+    changed = []
+    if not usb_dev:
+        return changed
+    value = "enabled" if enable else "disabled"
+    node = (SYSFS_ROOT / "bus/usb/devices") / usb_dev
+    if not node.exists():
+        return changed
+    while node != node.parent:
+        wake = node / "power" / "wakeup"
+        if (node / "idVendor").exists() and wake.exists():
+            try:
+                current = wake.read_text().strip()
+                if current != value:
+                    wake.write_text(value)
+                changed.append(node.name)
+            except OSError as exc:
+                log_event("error", "usb_wakeup_write_failed",
+                          {"node": node.name, "error": str(exc)})
+        node = node.parent
+    return changed
+
+
+def bt_devices_bluez():
+    """Paired/connected devices via busctl introspection of BlueZ.
+
+    Returns list of dicts: mac, name, connected, paired, wake_allowed
+    (True/False/None when the property does not exist => device has no
+    wake-capable profile or adapter cannot wake).
+    """
+    rc, out, _ = run_cmd([
+        "busctl", "call", "org.bluez", "/",
+        "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+    ], timeout=10)
+    if rc != 0 or not out:
+        return None  # bluez unavailable
+    devices = {}
+    for m in re.finditer(r'"(/org/bluez/hci\d+/dev_[0-9A-Fa-f_]+)"', out):
+        path = m.group(1)
+        mac = path.rsplit("dev_", 1)[1].replace("_", ":").upper()
+        devices[path] = {"mac": mac, "name": None, "connected": False,
+                         "paired": False, "wake_allowed": None}
+    for path, dev in devices.items():
+        for prop in ("Name", "Connected", "Paired", "WakeAllowed"):
+            rc, val, _ = run_cmd([
+                "busctl", "get-property", "org.bluez", path,
+                "org.bluez.Device1", prop,
+            ], timeout=5)
+            if rc != 0 or not val:
+                continue
+            if prop in ("Connected", "Paired"):
+                dev[prop.lower()] = val.endswith("true")
+            elif prop == "WakeAllowed":
+                dev["wake_allowed"] = True if val.endswith("true") else False
+            elif prop == "Name":
+                nm = re.search(r'"((?:[^"\\]|\\.)*)"', val)
+                dev["name"] = nm.group(1) if nm else None
+        # Transport heuristic: BLE device objects carry a
+        # 'dev_' entry under /org/bluez/hciX plus LEAddressType in BlueZ >= 5.66
+        rc, val, _ = run_cmd([
+            "busctl", "get-property", "org.bluez", path,
+            "org.bluez.Device1", "AddressType",
+        ], timeout=5)
+        dev["transport"] = "unknown"
+        if rc == 0 and val:
+            if "random" in val or "public" in val:
+                dev["transport"] = "le"
+            elif "bredr" in val:
+                dev["transport"] = "bredr"
+    return list(devices.values())
+
+
+def set_wake_allowed(mac, enable):
+    """Set org.bluez.Device1.WakeAllowed. BlueZ persists the value itself."""
+    path = "/org/bluez/hci0/dev_" + mac.replace(":", "_").upper()
+    rc, _, serr = run_cmd([
+        "busctl", "set-property", "org.bluez", path,
+        "org.bluez.Device1", "WakeAllowed", "b",
+        "true" if enable else "false",
+    ], timeout=5)
+    if rc != 0:
+        return False, serr or f"busctl rc={rc}"
+    return True, ""
+
+
+def bluetooth_wake_status(conf):
+    adapters = bt_adapters()
+    bt_conf = conf["bluetooth_wake"]
+    devices = bt_devices_bluez() if adapters else []
+    if devices is None:
+        devices = []
+    usb_dev = bt_usb_device(adapters[0]) if adapters else None
+    chain = usb_wakeup_chain(usb_dev)
+    for dev in devices:
+        mac = dev["mac"]
+        pref = bt_conf["controllers"].get(mac, {})
+        dev["opt_in"] = bool(pref.get("wake_allowed", False))
+        # State classification — never overclaim.
+        if dev["wake_allowed"] is None:
+            dev["wake_state"] = "unsupported"      # no HID wake profile
+        elif dev["transport"] == "le":
+            # Valve documents BLE wake as broken on LCD; OLED unverified here.
+            dev["wake_state"] = "validation-required"
+        elif dev["opt_in"] and dev["wake_allowed"]:
+            dev["wake_state"] = "enabled"
+        elif dev["wake_allowed"]:
+            dev["wake_state"] = "disabled"          # capable, user has not opted in
+        else:
+            dev["wake_state"] = "disabled"
+    return {
+        "master_enabled": bt_conf["enabled"],
+        "adapters": adapters,
+        "adapter_usb_device": usb_dev,
+        "usb_wakeup_chain": [{"node": n, "wakeup": s} for n, s in chain],
+        "devices": devices,
+        "note": "BR/EDR HID controllers are wake candidates; BLE controllers "
+                "are 'validation-required' (Valve known issue on Deck LCD). "
+                "No hardware validation performed yet.",
+    }
+
+
+# --------------------------------------------------------------------------
+# HDMI-CEC
+# --------------------------------------------------------------------------
+
+def cec_adapters():
+    """Detect /dev/cec* devices and their driver/link info."""
+    adapters = []
+    sys_cec = SYSFS_ROOT / "class/cec"
+    if sys_cec.is_dir():
+        for entry in sorted(sys_cec.iterdir()):
+            dev_node = DEV_ROOT / entry.name
+            info = {"device": str(dev_node), "name": entry.name}
+            try:
+                real = entry.resolve()
+                drv = (real / "device" / "driver").resolve().name \
+                    if (real / "device" / "driver").exists() else None
+                info["driver"] = drv
+            except OSError:
+                info["driver"] = None
+            adapters.append(info)
+    return adapters
+
+
+def cec_phys_addr(dev_node):
+    rc, out, _ = run_cmd(["cec-ctl", "-d", dev_node, "--phys-addr"], timeout=5)
+    if rc == 0 and out:
+        m = re.search(r"(\d+\.\d+\.\d+\.\d+)", out)
+        if m:
+            return m.group(1)
+    return None
+
+
+def hdmi_cec_status(conf):
+    have_ctl = shutil.which("cec-ctl") is not None
+    adapters = cec_adapters()
+    result = {
+        "cec_ctl_available": have_ctl,
+        "adapters": [],
+        "state": "not-detected",
+        "tv_power_allowed": conf["hdmi_cec"]["tv_power"],
+        "tv_standby_allowed": conf["hdmi_cec"]["tv_standby"],
+        "note": "CEC support depends on the dock and display chain; support "
+                "for any specific dock/TV is not claimed without physical "
+                "hardware validation.",
+    }
+    for a in adapters:
+        entry = dict(a)
+        if have_ctl:
+            entry["phys_addr"] = cec_phys_addr(a["device"])
+        else:
+            entry["phys_addr"] = None
+        result["adapters"].append(entry)
+    if not adapters:
+        result["state"] = "not-detected"
+    elif not have_ctl:
+        result["state"] = "unsupported"   # kernel adapter w/o userspace tool
+    elif conf["hdmi_cec"]["tv_power"]:
+        result["state"] = "enabled"
+    else:
+        result["state"] = "disabled"
+    return result
+
+
+class CecRateLimiter:
+    def __init__(self, max_per_minute):
+        self.max = max_per_minute
+        self.events = []
+        if STATE_PATH.is_file():
+            try:
+                self.events = json.loads(STATE_PATH.read_text()).get("cec_actions", [])
+            except Exception:
+                self.events = []
+
+    def allow(self):
+        now = time.time()
+        self.events = [t for t in self.events if now - t < 60]
+        if len(self.events) >= self.max:
+            return False
+        self.events.append(now)
+        try:
+            STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            STATE_PATH.write_text(json.dumps({"cec_actions": self.events}))
+        except OSError:
+            pass
+        return True
+
+
+def cec_action(conf, action):
+    st = hdmi_cec_status(conf)
+    if not st["cec_ctl_available"]:
+        return {"ok": False, "error": "cec-ctl not available (v4l-utils)"}
+    if not st["adapters"]:
+        return {"ok": False, "error": "no CEC adapter detected"}
+    if action in ("tv-on", "active-source") and not conf["hdmi_cec"]["tv_power"]:
+        return {"ok": False, "error": "tv power actions are disabled (opt-in required)"}
+    if action == "standby" and not conf["hdmi_cec"]["tv_standby"]:
+        return {"ok": False, "error": "tv standby is a separate opt-in and is disabled"}
+    limiter = CecRateLimiter(conf["hdmi_cec"]["max_actions_per_minute"])
+    if not limiter.allow():
+        return {"ok": False, "error": "rate limited (feedback-loop protection)"}
+
+    preferred = conf["hdmi_cec"]["adapter"]
+    devs = [preferred] if preferred else [a["device"] for a in st["adapters"]]
+    attempts = []
+    for dev in devs:
+        for attempt in range(2):  # one retry
+            if action == "tv-on":
+                cmd = ["cec-ctl", "-d", dev, "--to", "0", "--image-view-on"]
+            elif action == "standby":
+                cmd = ["cec-ctl", "-d", dev, "--to", "0", "--standby"]
+            elif action == "active-source":
+                pa = cec_phys_addr(dev)
+                if not pa:
+                    attempts.append({"dev": dev, "ok": False,
+                                     "error": "physical address unavailable"})
+                    break
+                cmd = ["cec-ctl", "-d", dev, "--to", "0",
+                       "--active-source", f"phys-addr={pa}"]
+            else:
+                return {"ok": False, "error": f"unknown action {action}"}
+            rc, out, serr = run_cmd(cmd, timeout=8)
+            ok = rc == 0
+            attempts.append({"dev": dev, "attempt": attempt + 1, "ok": ok,
+                             "output": out or serr})
+            if ok:
+                log_event("info", f"cec_{action}", {"dev": dev})
+                return {"ok": True, "dev": dev, "attempts": attempts}
+            time.sleep(0.4)
+    log_event("warning", f"cec_{action}_failed", {"attempts": attempts})
+    return {"ok": False, "error": "all CEC attempts failed", "attempts": attempts}
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def main():
+    if len(sys.argv) < 2:
+        print(json.dumps({"error": "usage: nord-couch-backend <command> [args]"}))
+        sys.exit(2)
+    conf = load_conf()
+    cmd = sys.argv[1]
+
+    if cmd == "status":
+        print(json.dumps({
+            "bluetooth_wake": bluetooth_wake_status(conf),
+            "hdmi_cec": hdmi_cec_status(conf),
+        }, indent=2, ensure_ascii=False))
+        return
+
+    if cmd == "arm-wake":
+        # Re-arm USB wakeup before suspend (invoked by systemd-sleep hook).
+        if not conf["bluetooth_wake"]["enabled"]:
+            print(json.dumps({"armed": False, "reason": "master switch off"}))
+            return
+        changed = []
+        for hci in bt_adapters():
+            usb = bt_usb_device(hci)
+            changed.extend(arm_usb_wakeup(usb, enable=True))
+        log_event("info", "wake_armed", {"nodes": changed})
+        print(json.dumps({"armed": True, "nodes": changed}))
+        return
+
+    if cmd == "wake" and len(sys.argv) >= 4:
+        mac = sys.argv[3].upper()
+        enable = sys.argv[2] == "enable"
+        ok, errtxt = set_wake_allowed(mac, enable)
+        if ok:
+            bt = conf["bluetooth_wake"]
+            entry = bt["controllers"].setdefault(mac, {})
+            entry["wake_allowed"] = enable
+            save_conf(conf)
+            if enable and bt["enabled"]:
+                for hci in bt_adapters():
+                    arm_usb_wakeup(bt_usb_device(hci), enable=True)
+        print(json.dumps({"ok": ok, "mac": mac, "enabled": enable,
+                          "error": errtxt or None}))
+        return
+
+    if cmd == "master" and len(sys.argv) >= 3:
+        section, _, key = sys.argv[2].partition(".")
+        value = sys.argv[3].lower() in ("1", "true", "on", "yes")
+        if section not in ("bluetooth_wake", "hdmi_cec"):
+            print(json.dumps({"ok": False, "error": "unknown section"}))
+            sys.exit(2)
+        if key not in conf[section]:
+            print(json.dumps({"ok": False, "error": "unknown key"}))
+            sys.exit(2)
+        conf[section][key] = value
+        save_conf(conf)
+        log_event("info", "conf_changed", {"key": sys.argv[2], "value": value})
+        print(json.dumps({"ok": True, "key": sys.argv[2], "value": value}))
+        return
+
+    if cmd == "cec" and len(sys.argv) >= 3:
+        print(json.dumps(cec_action(conf, sys.argv[2]), indent=2))
+        return
+
+    print(json.dumps({"error": f"unknown command {cmd}"}))
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

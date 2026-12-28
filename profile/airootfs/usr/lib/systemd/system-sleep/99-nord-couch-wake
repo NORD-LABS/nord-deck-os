@@ -1,0 +1,11 @@
+#!/bin/bash
+# NØRD DECK OS — Project Couch: re-arm Bluetooth wake before every suspend.
+# Only effective when the user explicitly opted in (nord-couch-backend checks
+# /etc/nord/couch.json master switch). USB wakeup flags do not survive reboot
+# and must be re-armed on each suspend cycle.
+case "${1:-}" in
+  pre)
+    /usr/local/bin/nord-couch-backend arm-wake >/dev/null 2>&1 || true
+    ;;
+esac
+exit 0

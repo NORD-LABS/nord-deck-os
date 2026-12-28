@@ -2,6 +2,13 @@
 
 ## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
 
+### sage/couch — Phase 1: Project Couch (dock & TV)
+- **`nord-couch-backend`** (root, polkit-invoked, in `nord-core`): Bluetooth wake via BlueZ `WakeAllowed` (≥ 5.55, `busctl`, BlueZ-persisted) + USB wakeup chain arming on the adapter and parents; transport detection with BLE labeled `validation-required` (Valve-documented LCD limitation — never claimed working). HDMI-CEC via `/dev/cec*` + `cec-ctl`: adapter discovery, physical address, TV-on / active-source / standby with retry, timeout and a 6-actions/minute rate limiter (feedback-loop protection). States: `supported | unsupported | not-detected | disabled | enabled | validation-required`. **Everything defaults to disabled** (`/etc/nord/couch.json`); structured JSON event log.
+- Suspend re-arm hook (`systemd/system-sleep/99-nord-couch-wake`) + udev rule for the LCD BT module — both delegate to the backend so opt-in is enforced in exactly one place.
+- **NØRD Connect**: Bluetooth wake master toggle + per-controller opt-in rows with honest state badges; Dock & TV section with CEC state, adapter/physical address, TV-on / active-source (visible only after opt-in + adapter), separate standby opt-in. French labels.
+- `tests/test-sage-couch.py` (13 assertions, simulated sysfs/D-Bus — no real hardware touched) wired into CI. Docs: `docs/sage/SAGE-COUCH.md`, `docs/bluetooth-wake-brief.md` (upstream research, fully cited).
+- Classification: IMPLEMENTED — physical hardware validation pending (wake, CEC with real docks/TVs). No compatibility claims for Valve/Benfei docks or any TV.
+
 ### sage/velocity — Phase 2: Project Velocity III
 - **`nord-mem-profile`**: PSS+RSS per-process memory profiler with explicit `clean`/`normal` mode labels (a "clean idle" claim can never be mixed with a normal-use measurement), unreadable-PSS accounting, JSON output.
 - **`nord-velocity profile`**: 4 conservative system profiles (Battery Saver 7 W / Balanced 10 W / Performance 15 W / Docked 15 W). TDP writes only on DMI-detected Valve Jupiter/Galileo + root + ryzenadj present; never above Valve's stock 15 W ceiling; thermal/fan protections untouched; reversible; state persisted. Unit-tested refusal paths mutate no host state.

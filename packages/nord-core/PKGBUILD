@@ -15,9 +15,12 @@ source=()
 package() {
   local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
   # Core backend daemons / helpers
-  for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle; do
+  for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle nord-couch-backend; do
     install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
   done
+  # Project Couch: suspend re-arm hook + udev rule (both no-ops unless user opted in)
+  install -Dm0755 "${root}/usr/lib/systemd/system-sleep/99-nord-couch-wake" "${pkgdir}/usr/lib/systemd/system-sleep/99-nord-couch-wake"
+  install -Dm0644 "${root}/etc/udev/rules.d/99-nord-couch.rules" "${pkgdir}/etc/udev/rules.d/99-nord-couch.rules"
   # Sage F2: session stack — previously ISO-only, now OTA-updatable.
   for bin in nord-gaming-session nord-desktop-session nord-session-launcher nord-session-select steamos-session-select; do
     install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
