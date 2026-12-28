@@ -375,9 +375,10 @@ def main():
     pubkey = run(["gpg", "--batch", "--armor", "--homedir", str(gnupg), "--export", fingerprint],
                  env=env).stdout
     (tmp / "ota-test-key.asc").write_text(pubkey)
-    keyring_bin = run(["gpg", "--batch", "--homedir", str(gnupg), "--export", fingerprint],
-                      env=env).stdout
-    (tmp / "nord-test.gpg").write_bytes(keyring_bin.encode())
+    keyring_bin = subprocess.run(
+        ["gpg", "--batch", "--homedir", str(gnupg), "--export", fingerprint],
+        capture_output=True, env=env, check=True).stdout
+    (tmp / "nord-test.gpg").write_bytes(keyring_bin)
     shutil.copy2(certs / "ca.crt", tmp / "ota-test.crt")
     guest_update_conf = (
         "channel=nightly\n"
