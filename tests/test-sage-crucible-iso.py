@@ -60,22 +60,19 @@ def wait_for_marker(log_path: pathlib.Path, marker: str, timeout_s: int) -> bool
     return False
 
 
-def qmp_send_text(mon_sock: pathlib.Path, text: str, delay: float = 0.02):
+def qmp_send_text(mon_sock: pathlib.Path, text: str, delay: float = 0.18):
+    """Type text into the guest via the HMP monitor. NOTE: QMP 'sendkey' is
+    missing from this QEMU 11.1.3 build (CommandNotFound — verified
+    2026-12-28); the HMP monitor's sendkey works. HMP key names match QMP
+    qcodes (a, shift-a, ret, spc, slash, ...). Shift-modified keys are DROPPED
+    below ~0.15 s/key (verified) — keep the default delay >= 0.18."""
     import socket as _s
     time.sleep(0.3)
     s = _s.socket(_s.AF_UNIX, _s.SOCK_STREAM)
     s.connect(str(mon_sock))
     s.settimeout(10)
     try:
-        s.recv(4096)
-        def cmd(c):
-            s.sendall((json.dumps(c) + "\r\n").encode())
-            time.sleep(0.05)
-            try:
-                s.recv(4096)
-            except _s.timeout:
-                pass
-        cmd({"execute": "qmp_capabilities"})
+        s.recv(8192)  # banner
         keymap = {
             "\n": "ret", " ": "spc", "/": "slash", "-": "minus", ".": "dot",
             ":": "shift-semicolon", "_": "shift-minus", "=": "equal", "|": "shift-backslash",
@@ -86,8 +83,12 @@ def qmp_send_text(mon_sock: pathlib.Path, text: str, delay: float = 0.02):
                 k = "shift-" + ch.lower()
             else:
                 k = keymap.get(ch, ch)
-            cmd({"execute": "sendkey", "arguments": {"keys": [{"type": "qcode", "data": k}]}})
+            s.sendall(f"sendkey {k}\r\n".encode())
             time.sleep(delay)
+            try:
+                s.recv(8192)
+            except _s.timeout:
+                pass
     finally:
         s.close()
 
@@ -425,7 +426,7 @@ def main():
              "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
              "-drive", f"file={disk_img},if=virtio,format=qcow2",
              "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
-             "-serial", f"file:{serial}", "-qmp", f"unix:{mon},server,nowait",
+             "-serial", f"file:{serial}", "-monitor", f"unix:{mon},server,nowait",
              "-display", "none"]
         if with_iso:
             c += ["-cdrom", str(iso), "-boot", "once=d"]
