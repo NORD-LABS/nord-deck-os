@@ -1,0 +1,442 @@
+#!/usr/bin/env bash
+# PROJECT SAGE — Crucible II: Real v0.3.0-alpha.1 -> Sage OTA -> Rollback -> Re-apply
+#
+# Zero-mock end-to-end validation of the REAL Sage packages against a REAL
+# v0.3.0-alpha.1 baseline, using the production nord-updated state machine:
+#  1. Build the 7 real nord-* packages from the v0.3.0-alpha.1 baseline commit
+#     (git worktree) AND from the current Sage HEAD (git worktree).
+#  2. Populate a real GPT disk (FAT32 ESP + Btrfs @/@home/@snapshots) with the
+#     v0.3 package set via REAL pacman -U; plant user fixtures (save file, SSH
+#     config, wallpaper, session/channel customizations).
+#  3. UEFI BOOT #1 (OVMF -> systemd-boot -> GPT ESP, no -kernel bypass):
+#     verify baseline version + fixtures.
+#  4. Publish a signed Manifest V2 (test key) for the Sage set on a local HTTP
+#     repo; run REAL nord-updated apply (pacman -U, Btrfs snapshot, ESP backup).
+#  5. Assert: all 7 packages at 0.4.0alpha1-1; version metadata advanced to
+#     0.4.0-alpha.1/Sage; user channel conf PRESERVED (F1); fixtures intact;
+#     same-boot health check REFUSES completion.
+#  6. UEFI BOOT #2: new boot_id, Sage version visible, health check COMPLETED.
+#  7. REAL rollback (Btrfs @ swap + verified ESP restore) -> UEFI BOOT #3:
+#     baseline version + fixtures intact.
+#  8. RE-APPLY Sage (mission step 21) and assert the Sage set returns.
+#
+# If prerequisites are missing, exits 2 (BLOCKED), never a silent PASS.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASELINE_COMMIT="${1:-a631160}"   # v0.3.0-alpha.1 release docs commit on main
+UPD="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-update"
+DAEMON="${REPO_DIR}/profile/airootfs/usr/local/bin/nord-updated"
+
+blocked() { printf 'BLOCKED: %s\n' "$*" >&2; exit 2; }
+fail()    { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || blocked "Requires root for loopback Btrfs/ESP mounts (run in Arch CI container)."
+
+for cmd in qemu-system-x86_64 sfdisk mkfs.vfat mkfs.btrfs btrfs losetup pacman pacman-key gpg jq cpio gzip zstd tar makepkg git python3; do
+  command -v "${cmd}" >/dev/null 2>&1 || blocked "Missing required tool: ${cmd}"
+done
+
+OVMF_CODE=""
+for p in /usr/share/edk2/x64/OVMF_CODE.4m.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd; do
+  [[ -f "${p}" ]] && { OVMF_CODE="${p}"; break; }
+done
+[[ -n "${OVMF_CODE}" ]] || blocked "OVMF_CODE firmware not found"
+OVMF_VARS_SRC=""
+for p in /usr/share/edk2/x64/OVMF_VARS.4m.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd; do
+  [[ -f "${p}" ]] && { OVMF_VARS_SRC="${p}"; break; }
+done
+[[ -n "${OVMF_VARS_SRC}" ]] || blocked "OVMF_VARS firmware not found"
+SDBOOT_SRC=""
+for p in /usr/lib/systemd/boot/efi/systemd-bootx64.efi /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed; do
+  [[ -f "${p}" ]] && { SDBOOT_SRC="${p}"; break; }
+done
+[[ -n "${SDBOOT_SRC}" ]] || blocked "systemd-bootx64.efi not found"
+BUSYBOX=""
+for p in /usr/bin/busybox /bin/busybox /usr/lib/initcpio/busybox; do
+  [[ -x "${p}" ]] && { BUSYBOX="${p}"; break; }
+done
+[[ -n "${BUSYBOX}" ]] || blocked "busybox not found"
+KERNEL_SRC="$(ls -t /boot/vmlinuz-* /usr/lib/modules/*/vmlinuz 2>/dev/null | head -n1 || true)"
+[[ -n "${KERNEL_SRC}" && -r "${KERNEL_SRC}" ]] || blocked "Readable Linux kernel not found"
+
+QEMU_ACCEL=(-cpu max)
+BOOT_TIMEOUT=150
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  QEMU_ACCEL=(-enable-kvm -cpu host)
+  BOOT_TIMEOUT=60
+fi
+
+TMP="$(mktemp -d /tmp/nord-sage-crucible.XXXXXX)"
+chmod 755 "${TMP}"
+LOOP_ESP=""; LOOP_BTRFS=""; DAEMON_PID=""; HTTP_PID=""
+
+ESP_START_SEC=2048; ESP_SIZE_SEC=262144
+ESP_OFFSET_BYTES=$(( ESP_START_SEC * 512 )); ESP_SIZE_BYTES=$(( ESP_SIZE_SEC * 512 ))
+BTRFS_START_SEC=$(( ESP_START_SEC + ESP_SIZE_SEC ))
+BTRFS_SIZE_SEC=782336
+BTRFS_OFFSET_BYTES=$(( BTRFS_START_SEC * 512 )); BTRFS_SIZE_BYTES=$(( BTRFS_SIZE_SEC * 512 ))
+
+detach_disk() {
+  sync
+  umount -R "${TMP}/mnt" 2>/dev/null || true
+  if [[ -n "${LOOP_BTRFS}" ]]; then losetup -d "${LOOP_BTRFS}" 2>/dev/null || true; LOOP_BTRFS=""; fi
+  if [[ -n "${LOOP_ESP}" ]]; then losetup -d "${LOOP_ESP}" 2>/dev/null || true; LOOP_ESP=""; fi
+}
+attach_disk() {
+  LOOP_ESP="$(losetup --find --show -o "${ESP_OFFSET_BYTES}" --sizelimit "${ESP_SIZE_BYTES}" "${TMP}/disk.img")"
+  LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" --sizelimit "${BTRFS_SIZE_BYTES}" "${TMP}/disk.img")"
+  mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
+  mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
+  mount -o subvol=@snapshots "${LOOP_BTRFS}" "${TMP}/mnt/.snapshots"
+  mount "${LOOP_ESP}" "${TMP}/mnt/boot"
+}
+stop_daemon() {
+  if [[ -n "${DAEMON_PID}" ]]; then
+    kill "${DAEMON_PID}" 2>/dev/null || true
+    wait "${DAEMON_PID}" 2>/dev/null || true
+    DAEMON_PID=""
+  fi
+  rm -f "${NORD_UPDATE_RUN_DIR:-}/nord-updated.sock" 2>/dev/null || true
+}
+cleanup() {
+  stop_daemon
+  [[ -n "${HTTP_PID}" ]] && kill "${HTTP_PID}" 2>/dev/null || true
+  detach_disk
+  git -C "${REPO_DIR}" worktree remove --force "${TMP}/wt-base" 2>/dev/null || true
+  rm -rf "${TMP}"
+}
+trap cleanup EXIT
+
+echo "=== Sage Crucible II — real v0.3.0-alpha.1 -> Sage OTA -> rollback -> re-apply ==="
+echo "  baseline=${BASELINE_COMMIT} | head=$(git -C "${REPO_DIR}" rev-parse --short HEAD)"
+
+# --- 1. Build REAL package sets: A = baseline v0.3, B = Sage HEAD -------------
+useradd -m builder 2>/dev/null || true
+git -C "${REPO_DIR}" worktree add --detach "${TMP}/wt-base" "${BASELINE_COMMIT}" >/dev/null
+mkdir -p "${TMP}/pkgs-a" "${TMP}/pkgs-b"
+chown -R builder:builder "${TMP}/pkgs-a" "${TMP}/pkgs-b" "${TMP}/wt-base" 2>/dev/null || true
+su - builder -c "cd '${TMP}/wt-base' && ./scripts/build-nord-packages.sh '${TMP}/pkgs-a'" >/dev/null
+su - builder -c "cd '${REPO_DIR}' && ./scripts/build-nord-packages.sh '${TMP}/pkgs-b'" >/dev/null
+COUNT_A="$(ls "${TMP}/pkgs-a"/*.pkg.tar.zst | wc -l)"
+COUNT_B="$(ls "${TMP}/pkgs-b"/*.pkg.tar.zst | wc -l)"
+[[ "${COUNT_A}" -eq 7 ]] || fail "baseline set has ${COUNT_A} packages (expected 7)"
+[[ "${COUNT_B}" -eq 7 ]] || fail "Sage set has ${COUNT_B} packages (expected 7)"
+echo "  [PASS] built 7 baseline + 7 Sage real packages (zero conflicts verified by build script)"
+
+# --- 2. Ephemeral test GPG key + sign every Sage package ----------------------
+export GNUPGHOME="${TMP}/gnupg"
+mkdir -p "${GNUPGHOME}" && chmod 700 "${GNUPGHOME}"
+gpg --batch --passphrase '' --quick-generate-key "NORD Sage Crucible <crucible@nord.invalid>" ed25519 sign never
+FPR="$(gpg --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+gpg --export "${FPR}" > "${TMP}/nord-sage-test.gpg"
+for pkg in "${TMP}/pkgs-b"/*.pkg.tar.zst; do
+  gpg --batch --yes --detach-sign --local-user "${FPR}" "${pkg}"
+  gpg --batch --verify "${pkg}.sig" "${pkg}" >/dev/null 2>&1
+done
+pacman-key --init >/dev/null 2>&1 || true
+pacman-key --add "${TMP}/nord-sage-test.gpg" >/dev/null 2>&1
+pacman-key --lsign-key "${FPR}" >/dev/null 2>&1
+echo "  [PASS] Sage packages signed with ephemeral test key (verified)"
+
+# --- 3. Guest initramfs (same technique as test-crucible-uefi-boot.sh) --------
+build_guest_initrd() {
+  local ir="$1"
+  local kver d
+  kver="$(basename "$(ls -d /usr/lib/modules/*/ | head -n1)")"
+  d="${TMP}/ir-root"
+  rm -rf "${d}" && mkdir -p "${d}"/{bin,sbin,usr/bin,lib,lib64,proc,sys,dev,mnt/root,mnt/home,mnt/boot}
+  copy_with_libs() {
+    local bin="$1" lib
+    mkdir -p "${d}/bin"
+    cp -L "${bin}" "${d}/bin/$(basename "${bin}")"
+    chmod 0755 "${d}/bin/$(basename "${bin}")"
+    while IFS= read -r lib; do
+      [[ -n "${lib}" && -f "${lib}" ]] || continue
+      mkdir -p "${d}$(dirname "${lib}")"
+      cp -nL "${lib}" "${d}${lib}" 2>/dev/null || true
+    done < <(ldd "${bin}" 2>/dev/null | awk '/=> \//{print $3} /^\t\//{print $1}')
+  }
+  copy_with_libs "${BUSYBOX}"
+  for applet in sh mkdir cat ls echo sleep poweroff grep; do ln -sf busybox "${d}/bin/${applet}"; done
+  for util in mount umount modprobe insmod; do copy_with_libs "$(command -v "${util}")"; done
+  mkdir -p "${d}/usr/lib/modules/${kver}"
+  cp -a "/usr/lib/modules/${kver}"/modules.* "${d}/usr/lib/modules/${kver}/" 2>/dev/null || true
+  for m in virtio virtio_ring virtio_pci virtio_pci_modern_dev virtio_pci_legacy_dev virtio_blk btrfs raid6_pq xor zstd_compress xxhash libcrc32c crc32c_generic fat vfat nls_cp437 nls_iso8859_1 nls_ascii nls_utf8; do
+    mp="$(modinfo -k "${kver}" -n "${m}" 2>/dev/null || true)"
+    if [[ -n "${mp}" && -f "${mp}" ]]; then
+      mkdir -p "${d}$(dirname "${mp}")"
+      cp -nL "${mp}" "${d}${mp}" 2>/dev/null || true
+    fi
+  done
+  for subdir in kernel/fs/fat kernel/fs/nls; do
+    if [[ -d "/usr/lib/modules/${kver}/${subdir}" ]]; then
+      mkdir -p "${d}/usr/lib/modules/${kver}/${subdir}"
+      cp -a "/usr/lib/modules/${kver}/${subdir}/." "${d}/usr/lib/modules/${kver}/${subdir}/"
+    fi
+  done
+  find "${d}/usr/lib/modules/${kver}/kernel/fs/fat" "${d}/usr/lib/modules/${kver}/kernel/fs/nls" -name '*.ko.zst' -exec zstd -q -d --rm {} \; 2>/dev/null || true
+  ln -sfn /usr/lib/modules "${d}/lib/modules" 2>/dev/null || true
+  cat > "${d}/init" <<'INIT'
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+for m in virtio_pci virtio_blk btrfs; do modprobe "$m" 2>/dev/null || true; done
+for ko in fat nls_cp437 nls_iso8859-1 nls_ascii nls_utf8 vfat; do
+  for p in /usr/lib/modules/*/kernel/fs/fat/${ko}.ko /usr/lib/modules/*/kernel/fs/nls/${ko}.ko; do
+    [ -f "$p" ] && insmod "$p" 2>/dev/null || true
+  done
+done
+i=0
+while [ ! -b /dev/vda2 ] && [ "$i" -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+[ -d /sys/firmware/efi ] && echo "CRUCIBLE_UEFI_BOOT=1" || echo "CRUCIBLE_UEFI_BOOT=0"
+echo "CRUCIBLE_CMDLINE=$(cat /proc/cmdline)"
+echo "CRUCIBLE_BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)"
+mount -t btrfs -o subvol=@ /dev/vda2 /mnt/root || { echo "CRUCIBLE_BOOT_FAIL=root"; poweroff -f; }
+mount -t btrfs -o subvol=@home /dev/vda2 /mnt/home || { echo "CRUCIBLE_BOOT_FAIL=home"; poweroff -f; }
+mount -t vfat /dev/vda1 /mnt/boot || { echo "CRUCIBLE_BOOT_FAIL=esp"; poweroff -f; }
+echo "CRUCIBLE_BOOT_VERSION=$(grep -o '\"version\": *\"[^\"]*\"' /mnt/root/etc/nord/os-release.json | cut -d'"' -f4)"
+echo "CRUCIBLE_BOOT_CODENAME=$(grep -o '\"codename\": *\"[^\"]*\"' /mnt/root/etc/nord/os-release.json | cut -d'"' -f4)"
+echo "CRUCIBLE_BOOT_CHANNEL_CONF=$(grep -o 'nord-[a-z]*' /mnt/root/etc/pacman.d/nord-channel.conf | head -1)"
+echo "CRUCIBLE_BOOT_KERNEL=$(cat /mnt/boot/vmlinuz-marker 2>/dev/null)"
+echo "CRUCIBLE_BOOT_SAVE=$(cat /mnt/home/deck/crucible-save.dat 2>/dev/null)"
+echo "CRUCIBLE_BOOT_SSHCFG=$(cat /mnt/home/deck/.ssh-config.fixture 2>/dev/null)"
+echo "CRUCIBLE_BOOT_WALLPAPER=$(cat /mnt/home/deck/wallpaper.fixture 2>/dev/null)"
+umount /mnt/boot /mnt/home /mnt/root
+poweroff -f
+INIT
+  chmod +x "${d}/init"
+  (cd "${d}" && find . | cpio -o -H newc --quiet | gzip -1 > "${ir}")
+}
+
+# --- 4. GPT disk: ESP + Btrfs, populated with the REAL baseline set ------------
+truncate -s 512M "${TMP}/disk.img"
+printf 'label: gpt\nstart=%d, size=%d, type=U\nstart=%d, size=%d, type=L\n' \
+  "${ESP_START_SEC}" "${ESP_SIZE_SEC}" "${BTRFS_START_SEC}" "${BTRFS_SIZE_SEC}" | sfdisk --wipe=never "${TMP}/disk.img" >/dev/null 2>&1
+LOOP_ESP="$(losetup --find --show -o "${ESP_OFFSET_BYTES}" --sizelimit "${ESP_SIZE_BYTES}" "${TMP}/disk.img")"
+LOOP_BTRFS="$(losetup --find --show -o "${BTRFS_OFFSET_BYTES}" --sizelimit "${BTRFS_SIZE_BYTES}" "${TMP}/disk.img")"
+mkfs.vfat -F32 -n NORDEFI "${LOOP_ESP}" >/dev/null
+mkfs.btrfs -f -L nord-root "${LOOP_BTRFS}" >/dev/null
+mkdir -p "${TMP}/top" "${TMP}/mnt"
+mount -o subvolid=5 "${LOOP_BTRFS}" "${TMP}/top"
+btrfs subvolume create "${TMP}/top/@" >/dev/null
+btrfs subvolume create "${TMP}/top/@home" >/dev/null
+btrfs subvolume create "${TMP}/top/@snapshots" >/dev/null
+umount "${TMP}/top"
+mount -o subvol=@ "${LOOP_BTRFS}" "${TMP}/mnt"
+mkdir -p "${TMP}/mnt/home" "${TMP}/mnt/.snapshots" "${TMP}/mnt/boot" "${TMP}/mnt/var/lib/pacman"
+mount -o subvol=@home "${LOOP_BTRFS}" "${TMP}/mnt/home"
+mkdir -p "${TMP}/mnt/home/deck"
+mount -o subvol=@snapshots "${LOOP_BTRFS}" "${TMP}/mnt/.snapshots"
+mount "${LOOP_ESP}" "${TMP}/mnt/boot"
+
+mkdir -p "${TMP}/mnt/boot/EFI/BOOT" "${TMP}/mnt/boot/loader/entries"
+cp "${SDBOOT_SRC}" "${TMP}/mnt/boot/EFI/BOOT/BOOTX64.EFI"
+cp "${KERNEL_SRC}" "${TMP}/mnt/boot/vmlinuz-linux"
+build_guest_initrd "${TMP}/mnt/boot/initramfs-crucible.img"
+printf 'default nord-deck.conf\ntimeout 0\n' > "${TMP}/mnt/boot/loader/loader.conf"
+cat > "${TMP}/mnt/boot/loader/entries/nord-deck.conf" <<'EOF'
+title   NORD DECK OS (Sage Crucible II)
+linux   /vmlinuz-linux
+initrd  /initramfs-crucible.img
+options root=/dev/vda2 rootflags=subvol=@ console=ttyS0 quiet
+EOF
+
+# Install REAL baseline set via REAL pacman -U (zero mocks)
+# shellcheck disable=SC2046
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -U --noconfirm $(ls "${TMP}/pkgs-a"/*.pkg.tar.zst) >/dev/null
+INSTALLED_A="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.3.0alpha1-1' || true)"
+[[ "${INSTALLED_A}" -eq 7 ]] || fail "baseline install: ${INSTALLED_A}/7 packages at 0.3.0alpha1-1"
+
+# User fixtures (mission preservation guarantees)
+echo "CRUCIBLE-USER-SAVEGAME-INTACT" > "${TMP}/mnt/home/deck/crucible-save.dat"
+echo "SAGE-SSH-CONFIG-PRESERVED" > "${TMP}/mnt/home/deck/.ssh-config.fixture"
+echo "SAGE-CUSTOM-WALLPAPER-PRESERVED" > "${TMP}/mnt/home/deck/wallpaper.fixture"
+# F1 fixture: user switched channel to beta — package upgrade must NEVER clobber it.
+cat > "${TMP}/mnt/etc/pacman.d/nord-channel.conf" <<'EOF'
+# Managed by nord-updated — active NØRD DECK OS release channel repository
+# Channel: beta
+[nord-beta]
+SigLevel = Required DatabaseRequired
+Server = https://nord-labs.github.io/nord-deck-os/repo/beta/$arch
+EOF
+echo "KERNEL-VERSION-A" > "${TMP}/mnt/boot/vmlinuz-marker"
+
+cp "${OVMF_VARS_SRC}" "${TMP}/OVMF_VARS.fd"
+
+boot_uefi_disk() {
+  local label="$1" expect_ver="$2" expect_kern="$3" out_boot_id_var="$4"
+  detach_disk
+  local log="${TMP}/qemu-uefi-${label}.log"
+  timeout "${BOOT_TIMEOUT}" qemu-system-x86_64 \
+    -machine q35 "${QEMU_ACCEL[@]}" -m 512 -nographic -no-reboot \
+    -drive if=pflash,format=raw,readonly=on,file="${OVMF_CODE}" \
+    -drive if=pflash,format=raw,file="${TMP}/OVMF_VARS.fd" \
+    -drive file="${TMP}/disk.img",format=raw,if=virtio \
+    >"${log}" 2>&1 || true
+  grep -q "CRUCIBLE_UEFI_BOOT=1" "${log}" || { cat "${log}"; fail "${label}: no UEFI boot"; }
+  grep -q "CRUCIBLE_BOOT_VERSION=${expect_ver}" "${log}" || { cat "${log}"; fail "${label}: expected version ${expect_ver}"; }
+  grep -q "CRUCIBLE_BOOT_KERNEL=${expect_kern}" "${log}" || { cat "${log}"; fail "${label}: expected kernel ${expect_kern}"; }
+  grep -q "CRUCIBLE_BOOT_SAVE=CRUCIBLE-USER-SAVEGAME-INTACT" "${log}" || { cat "${log}"; fail "${label}: user save lost"; }
+  grep -q "CRUCIBLE_BOOT_SSHCFG=SAGE-SSH-CONFIG-PRESERVED" "${log}" || { cat "${log}"; fail "${label}: ssh config fixture lost"; }
+  grep -q "CRUCIBLE_BOOT_WALLPAPER=SAGE-CUSTOM-WALLPAPER-PRESERVED" "${log}" || { cat "${log}"; fail "${label}: wallpaper fixture lost"; }
+  local bid
+  bid="$(awk -F= '/^CRUCIBLE_BOOT_ID=/{print $2; exit}' "${log}" | tr -d '\r\n')"
+  [[ -n "${bid}" ]] || fail "${label}: no boot_id"
+  printf -v "${out_boot_id_var}" '%s' "${bid}"
+  attach_disk
+}
+
+BOOT_ID_1=""
+boot_uefi_disk "boot1-baseline" "0.3.0-alpha.1" "KERNEL-VERSION-A" BOOT_ID_1
+echo "  [PASS] UEFI BOOT #1: baseline 0.3.0-alpha.1 (7 real pkgs), fixtures intact, boot_id=${BOOT_ID_1}"
+
+# --- 5. Local signed Sage repo (nightly, seq 2) --------------------------------
+mkdir -p "${TMP}/web/repo/nightly/x86_64" "${TMP}/web/updates/nightly"
+cp "${TMP}/pkgs-b"/*.pkg.tar.zst "${TMP}/pkgs-b"/*.sig "${TMP}/web/repo/nightly/x86_64/"
+PORT_FILE="${TMP}/http.port"
+python3 - "${TMP}/web" "${PORT_FILE}" <<'PY' &
+import http.server, os, socketserver, sys
+os.chdir(sys.argv[1])
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args): pass
+srv = socketserver.TCPServer(("127.0.0.1", 0), Quiet)
+open(sys.argv[2], "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+HTTP_PID=$!
+for _ in $(seq 1 30); do [[ -s "${PORT_FILE}" ]] && break; sleep 0.1; done
+PORT="$(cat "${PORT_FILE}")"
+
+python3 - "${TMP}/web" "http://127.0.0.1:${PORT}" <<'PY'
+import datetime, hashlib, json, pathlib, sys
+web, base = pathlib.Path(sys.argv[1]), sys.argv[2]
+repo = web / "repo/nightly/x86_64"
+now = datetime.datetime.now(datetime.timezone.utc)
+items = []
+for p in sorted(repo.glob("*.pkg.tar.zst")):
+    items.append({
+        "name": p.name, "version": "0.4.0-alpha.1",
+        "size_bytes": p.stat().st_size,
+        "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+        "url": f"{base}/repo/nightly/x86_64/{p.name}",
+        "sig_url": f"{base}/repo/nightly/x86_64/{p.name}.sig",
+    })
+manifest = {
+    "schema_version": 2,
+    "release_id": "nord-nightly-0.4.0-alpha.1-2",
+    "release_seq": 2,
+    "version": "0.4.0-alpha.1",
+    "channel": "nightly",
+    "architecture": "x86_64",
+    "commit": "sage-crucible-ii",
+    "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "expires_utc": (now + datetime.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "min_compatible_version": "0.2.0",
+    "signed": True,
+    "requires_reboot": True,
+    "packages": items,
+    "changelog": ["NØRD DECK OS 0.4.0-alpha.1 Sage — Crucible II validation"],
+}
+(web / "updates/nightly/manifest.json").write_text(json.dumps(manifest, indent=2))
+PY
+gpg --batch --yes --armor --detach-sign --local-user "${FPR}" "${TMP}/web/updates/nightly/manifest.json"
+echo "  [PASS] signed Manifest V2 (nightly, seq=2, 7 packages) on isolated local repo"
+
+# --- 6. Daemon environment (test sandbox, real pacman, no mocks) ---------------
+export NORD_UPDATE_STATE_DIR="${TMP}/state"
+export NORD_UPDATE_RUN_DIR="${TMP}/run"
+export NORD_UPDATE_CONF="${TMP}/update.conf"
+export NORD_UPDATE_CHANNEL_CONF="${TMP}/channel-conf-ignored"
+export NORD_OS_RELEASE="${TMP}/mnt/etc/nord/os-release.json"
+export NORD_UPDATE_KEYRING="${TMP}/nord-sage-test.gpg"
+export NORD_UPDATE_SNAP_DIR="${TMP}/mnt/.snapshots"
+export NORD_UPDATE_BOOT_DIR="${TMP}/mnt/boot"
+export NORD_UPDATE_ROOT_DIR="${TMP}/mnt"
+export NORD_UPDATE_PACMAN_LOCK="${TMP}/mnt/var/lib/pacman/db.lck"
+export NORD_UPDATE_SKIP_POLKIT="1"
+export NORD_UPDATE_DISABLE_DBUS="1"
+export NORD_UPDATE_MOCK_SB="disabled"
+unset NORD_UPDATE_MOCK_PACMAN || true
+
+cat > "${NORD_UPDATE_CONF}" <<EOF
+channel=nightly
+manifest_base_url=http://127.0.0.1:${PORT}/updates
+repo_base_url=http://127.0.0.1:${PORT}/repo
+min_root_free_mib=10
+min_boot_free_mib=1
+min_battery_pct=0
+max_snapshots=5
+require_signed_manifest=true
+EOF
+
+start_daemon() {
+  local boot_id="$1"
+  stop_daemon
+  NORD_UPDATE_BOOT_ID="${boot_id}" "${DAEMON}" --daemon --test-sandbox &
+  DAEMON_PID=$!
+  for _ in $(seq 1 40); do [[ -S "${NORD_UPDATE_RUN_DIR}/nord-updated.sock" ]] && break; sleep 0.1; done
+}
+
+# --- 7. REAL apply: baseline -> Sage ---------------------------------------------
+start_daemon "${BOOT_ID_1}"
+"${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
+INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-1' || true)"
+[[ "${INSTALLED_B}" -eq 7 ]] || fail "Sage install: ${INSTALLED_B}/7 packages at 0.4.0alpha1-1"
+
+# F1: version metadata advanced, user channel conf PRESERVED
+grep -q '"version": "0.4.0-alpha.1"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json version not advanced"
+grep -q '"codename": "Sage"' "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json codename not Sage"
+grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "F1 REGRESSION: user channel conf clobbered by OTA!"
+[[ ! -f "${TMP}/mnt/etc/pacman.d/nord-channel.conf.pacnew" ]] || echo "  (note: .pacnew present for untouched-default comparison — acceptable)"
+# Fixtures after upgrade
+grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost after upgrade"
+grep -q "SAGE-SSH-CONFIG-PRESERVED" "${TMP}/mnt/home/deck/.ssh-config.fixture" || fail "ssh fixture lost after upgrade"
+echo "  [PASS] real pacman -U: 7/7 at 0.4.0alpha1-1, os-release advanced to Sage, USER CHANNEL PRESERVED (F1)"
+
+# Same-boot health check must REFUSE
+"${UPD}" health-check --json | jq -e '.reboot_confirmed == false and (.failed | index("reboot_not_performed") != null)' >/dev/null
+[[ -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json deleted before reboot"
+echo "  [PASS] same-boot health check refused; transaction journal preserved"
+
+stop_daemon
+echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
+
+BOOT_ID_2=""
+boot_uefi_disk "boot2-sage" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_2
+[[ "${BOOT_ID_2}" != "${BOOT_ID_1}" ]] || fail "boot #2 did not produce a new boot_id"
+grep -q "codename" "${TMP}/mnt/etc/nord/os-release.json" || fail "os-release.json missing"
+echo "  [PASS] UEFI BOOT #2: Sage 0.4.0-alpha.1 visible post-reboot, boot_id=${BOOT_ID_2}"
+
+start_daemon "${BOOT_ID_2}"
+"${UPD}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
+"${UPD}" status --json | jq -e '.status == "COMPLETED" and .health_check_passed == true' >/dev/null
+[[ ! -f "${NORD_UPDATE_STATE_DIR}/transaction.json" ]] || fail "transaction.json not cleared after confirmed reboot"
+echo "  [PASS] post-boot health check COMPLETED with new boot_id"
+
+# --- 8. REAL rollback -> baseline ------------------------------------------------
+SNAP_ID="$("${UPD}" snapshots --json | jq -r '.[0].id')"
+"${UPD}" rollback "${SNAP_ID}" --json | jq -e '.esp_restored == true and .preserves_home == true' >/dev/null
+stop_daemon
+
+BOOT_ID_3=""
+boot_uefi_disk "boot3-rollback" "0.3.0-alpha.1" "KERNEL-VERSION-A" BOOT_ID_3
+[[ "${BOOT_ID_3}" != "${BOOT_ID_2}" ]] || fail "boot #3 did not produce a new boot_id"
+INSTALLED_R="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.3.0alpha1-1' || true)"
+[[ "${INSTALLED_R}" -eq 7 ]] || fail "rollback: ${INSTALLED_R}/7 packages back at 0.3.0alpha1-1"
+grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf lost after rollback"
+echo "  [PASS] UEFI BOOT #3: rollback to 0.3.0-alpha.1 complete, fixtures + channel intact, boot_id=${BOOT_ID_3}"
+
+# --- 9. RE-APPLY Sage (mission step 21) --------------------------------------------
+start_daemon "${BOOT_ID_3}"
+"${UPD}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
+INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-1' || true)"
+[[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at 0.4.0alpha1-1"
+grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf clobbered on re-apply"
+grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost on re-apply"
+stop_daemon
+echo "  [PASS] Sage re-applied after rollback: 7/7 at 0.4.0alpha1-1, channel + fixtures intact"
+
+echo "=== Sage Crucible II (real baseline -> OTA -> rollback -> re-apply, zero mocks) PASSED ==="

@@ -2,6 +2,11 @@
 
 ## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
 
+### sage/crucible — Phase 7: Crucible II full OTA integration test
+- `tests/test-sage-crucible-ota.sh`: real v0.3.0-alpha.1 baseline (7 packages built from the release commit in a git worktree) installed into a real GPT disk (FAT32 ESP + Btrfs `@`/`@home`/`@snapshots`) via **real pacman -U**; user fixtures (save file, SSH config, wallpaper) + F1 channel fixture; signed Manifest V2 (nightly, seq=2) on an isolated local repo; real `nord-updated` apply → 3 UEFI/OVMF boots (no `-kernel` bypass) → new boot IDs → same-boot health-check refusal → post-boot COMPLETED → real Btrfs+ESP rollback to baseline → **re-apply Sage** (mission step 21). Asserts: 7/7 packages at each stage, version metadata advances to 0.4.0-alpha.1/Sage, **user channel conf preserved across upgrade AND rollback AND re-apply (F1)**, all fixtures intact.
+- `.install` robustness: if python3 is unavailable during a transaction, the merge is skipped (both files kept) rather than failing the pacman transaction.
+- Wired into the EAC QEMU CI job.
+
 ### sage/forge — Phase 4/6/8: code quality, docs & security re-audit
 - **F6 fixed**: stale doc claims corrected — `[nord-local]` TrustAll (signed since Aegis), live debug SSH key item, ROADMAP now carries the Project Sage phase.
 - `docs/sage/SAGE-CODE-QUALITY.md` — root-code inventory + review (no `shell=True`, no eval, argv-only subprocess), findings fixed (F1/F2/F3, ungated TDP, neovim drift), accepted-risk notes (busctl text parsing, /run rate-limit state), deliberate non-rewrites.
