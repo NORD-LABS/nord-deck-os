@@ -1,15 +1,19 @@
 pragma Singleton
 import QtQuick
 
-// NØRD AURORA 2.0 — Centralized Shared Design Tokens
-// Supports live switching between Pistachio (default) & Aurora Classic (navy),
-// High Contrast accessibility, Display Modes (handheld/workstation/tv),
-// Text Scaling, Reduced Motion, and FR/EN i18n.
+// NØRD AURORA 3.0 — Centralized Shared Design Tokens (Sage Edition)
+// Supports live switching between Pistachio (default), Aurora Classic (navy)
+// and Sage (v0.4.0 identity), High Contrast accessibility, Display Modes
+// (handheld/workstation/tv), Text Scaling, Reduced Motion, and FR/EN i18n.
+//
+// Theme preservation contract: the user's themeName is stored in
+// ~/.config/nord/desktop.json and is NEVER changed by package updates.
+// Sage is only the default for NEW installations (seeded desktop.json).
 QtObject {
   id: tokens
 
   // --- User-configurable state (synced from ~/.config/nord/desktop.json) ---
-  property string themeName: "pistachio"   // "pistachio" | "aurora-classic"
+  property string themeName: "pistachio"   // "pistachio" | "aurora-classic" | "sage"
   property string displayMode: "handheld"  // "handheld" | "workstation" | "tv"
   property bool reducedMotion: false
   property bool highContrast: false
@@ -17,33 +21,66 @@ QtObject {
   property string lang: "fr"               // "fr" | "en"
 
   readonly property bool isClassic: themeName === "aurora-classic"
+  readonly property bool isSage: themeName === "sage"
   readonly property bool isTv: displayMode === "tv"
   readonly property real effectiveScale: (isTv ? 1.28 : 1.0) * fontScale
 
-  // --- Color palette: Pistachio (default) vs Aurora Classic (navy) ---
-  readonly property color bgCanvas: isClassic ? "#060D18" : "#131A12"
-  readonly property color bgRail: isClassic ? "#0A1424" : "#20291B"
-  readonly property color bgSurface: isClassic ? "#0F1D33" : "#2C3626"
-  readonly property color bgSurfaceHover: isClassic ? "#162A47" : "#36432F"
-  readonly property color bgSurfaceActive: isClassic ? "#1C365C" : "#404F38"
+  // --- Per-theme palettes (WCAG-verified, see tests/test-sage-aurora.py) ---
+  // Pistachio: legacy default. Aurora Classic: navy. Sage: v0.4.0 identity.
+  readonly property var _palettes: ({
+    "pistachio": {
+      bgCanvas: "#131A12", bgRail: "#20291B", bgSurface: "#2C3626",
+      bgSurfaceHover: "#36432F", bgSurfaceActive: "#404F38",
+      borderSubtle: "#3B4A34", borderSubtleHC: "#D5E2B4", borderStrong: "#56684C",
+      borderFocus: "#D5E2B4",
+      textPrimary: "#F3F5ED", textSecondary: "#B8C5A6", textSecondaryHC: "#E5ECD7",
+      textMuted: "#84966A", textOnAccent: "#131A12",
+      accent: "#D5E2B4", accentHover: "#E3EDD0", accentPressed: "#BFCF98",
+      accentSoft: "#24301E"
+    },
+    "aurora-classic": {
+      bgCanvas: "#060D18", bgRail: "#0A1424", bgSurface: "#0F1D33",
+      bgSurfaceHover: "#162A47", bgSurfaceActive: "#1C365C",
+      borderSubtle: "#1C2F4C", borderSubtleHC: "#6EB0FF", borderStrong: "#2B466E",
+      borderFocus: "#6EB0FF",
+      textPrimary: "#F0F5FC", textSecondary: "#9BB0CE", textSecondaryHC: "#D7E6FA",
+      textMuted: "#6F85A6", textOnAccent: "#FFFFFF",
+      accent: "#2E7CFF", accentHover: "#478EFF", accentPressed: "#2164D6",
+      accentSoft: "#142D54"
+    },
+    "sage": {
+      bgCanvas: "#151C16", bgRail: "#1C251C", bgSurface: "#202A20",
+      bgSurfaceHover: "#2A3729", bgSurfaceActive: "#34452F",
+      borderSubtle: "#3A4A35", borderSubtleHC: "#D5E2B4", borderStrong: "#54684A",
+      borderFocus: "#D5E2B4",
+      textPrimary: "#F3F5ED", textSecondary: "#B8C5AC", textSecondaryHC: "#EAF2DC",
+      textMuted: "#84966A", textOnAccent: "#151C16",
+      accent: "#9CAF88", accentHover: "#B3C4A0", accentPressed: "#8A9E74",
+      accentSoft: "#26351F"
+    }
+  })
+  readonly property var _p: _palettes[themeName] || _palettes["pistachio"]
 
-  readonly property color borderSubtle: highContrast
-    ? (isClassic ? "#6EB0FF" : "#D5E2B4")
-    : (isClassic ? "#1C2F4C" : "#3B4A34")
-  readonly property color borderStrong: isClassic ? "#2B466E" : "#56684C"
-  readonly property color borderFocus: isClassic ? "#6EB0FF" : "#D5E2B4"
+  // --- Color palette (resolved) ---
+  readonly property color bgCanvas: _p.bgCanvas
+  readonly property color bgRail: _p.bgRail
+  readonly property color bgSurface: _p.bgSurface
+  readonly property color bgSurfaceHover: _p.bgSurfaceHover
+  readonly property color bgSurfaceActive: _p.bgSurfaceActive
 
-  readonly property color textPrimary: isClassic ? "#F0F5FC" : "#F3F5ED"
-  readonly property color textSecondary: highContrast
-    ? (isClassic ? "#D7E6FA" : "#E5ECD7")
-    : (isClassic ? "#9BB0CE" : "#B8C5A6")
-  readonly property color textMuted: isClassic ? "#6F85A6" : "#84966A"
-  readonly property color textOnAccent: isClassic ? "#FFFFFF" : "#131A12"
+  readonly property color borderSubtle: highContrast ? _p.borderSubtleHC : _p.borderSubtle
+  readonly property color borderStrong: _p.borderStrong
+  readonly property color borderFocus: _p.borderFocus
 
-  readonly property color accent: isClassic ? "#2E7CFF" : "#D5E2B4"
-  readonly property color accentHover: isClassic ? "#478EFF" : "#E3EDD0"
-  readonly property color accentPressed: isClassic ? "#2164D6" : "#BFCF98"
-  readonly property color accentSoft: isClassic ? "#142D54" : "#24301E"
+  readonly property color textPrimary: _p.textPrimary
+  readonly property color textSecondary: highContrast ? _p.textSecondaryHC : _p.textSecondary
+  readonly property color textMuted: _p.textMuted
+  readonly property color textOnAccent: _p.textOnAccent
+
+  readonly property color accent: _p.accent
+  readonly property color accentHover: _p.accentHover
+  readonly property color accentPressed: _p.accentPressed
+  readonly property color accentSoft: _p.accentSoft
 
   readonly property color success: "#82C98A"
   readonly property color successSoft: "#1A2E1E"

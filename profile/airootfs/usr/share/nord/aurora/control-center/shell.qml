@@ -404,12 +404,16 @@ ShellRoot {
                   currentValue: NordTokens.themeName
                   options: [
                     { value: "pistachio", label: "Pistachio (Aurora 2.0)" },
+                    { value: "sage", label: "Sage (Aurora 3.0)" },
                     { value: "aurora-classic", label: "Aurora Classic (Navy)" }
                   ]
                   onSelected: function(val) {
                     NordTokens.themeName = val
                     app.savePref("theme", val)
-                    app.runCmd(["omarchy", "theme", "set", val === "pistachio" ? "nord-pistachio" : "aurora-classic"])
+                    var omarchyTheme = val === "pistachio" ? "nord-pistachio"
+                                     : val === "sage" ? "nord-sage"
+                                     : "aurora-classic"
+                    app.runCmd(["omarchy", "theme", "set", omarchyTheme])
                   }
                 }
               }
