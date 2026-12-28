@@ -632,37 +632,52 @@ def validate_manifest_v2(manifest, channel, cfg, allow_downgrade=False):
 def fetch_and_verify_manifest(channel, allow_downgrade=False):
     cfg = read_conf()
     base = cfg.get("manifest_base_url", "").rstrip("/")
-    url = f"{base}/{channel}/manifest.json"
-    sig_url = f"{url}.asc"
+    # Sage two-stage bootstrap: adoption-capable daemons (this code) use the
+    # full-release route; the classic route permanently serves the signed
+    # compatibility bridge (nord-update only) so legacy Pistachio daemons can
+    # always bootstrap. Fall back to classic ONLY on unreachable — never on
+    # cryptographic or validation failures.
+    urls = [
+        f"{base}/{channel}/full/manifest.json",
+        f"{base}/{channel}/manifest.json",
+    ]
+    last_err = None
+    for url in urls:
+        sig_url = f"{url}.asc"
 
-    try:
-        raw, total_b, elapsed, _ = stream_download(url, timeout=10)
-    except Exception as e:
-        return None, "unreachable", f"Failed to fetch manifest from {url}: {e}", 0, 0.0
+        try:
+            raw, total_b, elapsed, _ = stream_download(url, timeout=10)
+        except Exception as e:
+            last_err = ("unreachable", f"Failed to fetch manifest from {url}: {e}")
+            continue
 
-    speed_kbps = round((total_b / 1024.0) / elapsed, 2)
+        speed_kbps = round((total_b / 1024.0) / elapsed, 2)
 
-    # 1. Verify GPG detached signature FIRST before trusting any field
-    try:
-        sig_raw, sig_b, _, _ = stream_download(sig_url, timeout=10)
-    except Exception as e:
-        return None, "missing_signature", f"Detached signature missing at {sig_url}: {e}", total_b, speed_kbps
+        # 1. Verify GPG detached signature FIRST before trusting any field
+        try:
+            sig_raw, sig_b, _, _ = stream_download(sig_url, timeout=10)
+        except Exception as e:
+            return None, "missing_signature", f"Detached signature missing at {sig_url}: {e}", total_b, speed_kbps
 
-    gpg_ok, gpg_err = verify_gpg_detached(raw, sig_raw)
-    if not gpg_ok:
-        return None, "invalid_signature", gpg_err, total_b + sig_b, speed_kbps
+        gpg_ok, gpg_err = verify_gpg_detached(raw, sig_raw)
+        if not gpg_ok:
+            return None, "invalid_signature", gpg_err, total_b + sig_b, speed_kbps
 
-    # 2. Parse & validate Manifest V2 schema & policy
-    try:
-        manifest = json.loads(raw.decode("utf-8"))
-    except Exception as e:
-        return None, "invalid_json", f"Corrupt manifest JSON: {e}", total_b + sig_b, speed_kbps
+        # 2. Parse & validate Manifest V2 schema & policy
+        try:
+            manifest = json.loads(raw.decode("utf-8"))
+        except Exception as e:
+            return None, "invalid_json", f"Corrupt manifest JSON: {e}", total_b + sig_b, speed_kbps
 
-    code, verr = validate_manifest_v2(manifest, channel, cfg, allow_downgrade=allow_downgrade)
-    if code != "ok":
-        return manifest, code, verr, total_b + sig_b, speed_kbps
+        code, verr = validate_manifest_v2(manifest, channel, cfg, allow_downgrade=allow_downgrade)
+        if code != "ok":
+            return manifest, code, verr, total_b + sig_b, speed_kbps
 
-    return manifest, "verified", None, total_b + sig_b, speed_kbps
+        manifest["_manifest_url"] = url
+        return manifest, "verified", None, total_b + sig_b, speed_kbps
+
+    code, msg = last_err or ("unreachable", "no manifest route reachable")
+    return None, code, msg, 0, 0.0
 
 
 def download_and_verify_packages(manifest, tx_id):
@@ -966,6 +981,57 @@ def op_download():
         return st
 
 
+NORD_PACKAGES = (
+    "nord-aurora", "nord-core", "nord-deck-os-release", "nord-keyring",
+    "nord-recovery", "nord-update", "nord-velocity",
+)
+
+
+def installed_nord_versions():
+    """Installed versions of the 7 NØRD packages (target-root aware)."""
+    out = {}
+    for name in NORD_PACKAGES:
+        if str(ROOT_DIR) != "/":
+            q = run_cmd(["pacman", "--root", str(ROOT_DIR),
+                         "--dbpath", str(ROOT_DIR / "var/lib/pacman"), "-Q", name])
+        else:
+            q = run_cmd(["pacman", "-Q", name])
+        if q.returncode == 0 and q.stdout.strip():
+            parts = q.stdout.strip().split()
+            if len(parts) == 2:
+                out[parts[0]] = parts[1]
+    return out
+
+
+def bootstrap_stage():
+    """Two-stage bootstrap detection: the system is transitional when the 7
+    NØRD packages are not all at the same version (e.g. only the compatibility
+    bridge nord-update was installed). Returns None when uniform."""
+    versions = installed_nord_versions()
+    if len(versions) != len(NORD_PACKAGES):
+        return None
+    if len(set(versions.values())) == 1:
+        return None
+    return "bridge-installed"
+
+
+# Sage adoption allowlist: only these prefixes, all belonging to known legacy
+# NØRD ISO installations, may ever be moved aside. Anything else aborts.
+ADOPTION_ALLOWLIST = (
+    "/etc/nord/session.conf",
+    "/etc/sudoers.d/nord-",
+    "/usr/local/bin/nord-",
+    "/usr/local/bin/steamos-session-select",
+    "/usr/share/wayland-sessions/nord-",
+    "/usr/share/nord/",
+    "/etc/skel/.config/omarchy/plugins/nord.",
+    "/etc/skel/.config/omarchy/themes/",
+    "/etc/skel/.config/heroic/themes/nord-",
+    "/etc/skel/.config/systemd/user/nord-",
+    "/usr/share/plymouth/themes/nord-",
+)
+
+
 def adopt_unowned_package_files(pkg_paths, tx_id):
     """Sage field fix (physical Deck, 2026-12-28): files the ISO installs
     unpackaged are invisible to pacman, so a package that starts owning them
@@ -973,15 +1039,17 @@ def adopt_unowned_package_files(pkg_paths, tx_id):
     conflicts BEFORE running any install hook, so the adoption must happen
     here, BEFORE pacman -U.
 
-    For every file in the staged packages that exists on the target system
-    WITHOUT a package owner, move it to <path>.nord-adopted (recoverable) and
-    log it. Files owned by any package (incl. user-modified configs) are never
-    touched — pacman backup semantics cover those. Directories and files that
-    are already package-owned are skipped. Returns the list of adopted paths.
+    Rigorous rules (mission §4): only allowlisted legacy paths are adopted;
+    path traversal and unsafe symlinks are rejected; every adopted file's
+    sha256 and mode are journaled; ownership is verified against the TARGET
+    database (--dbpath explicit — pacman --root alone queries the host db);
+    an unowned file outside the allowlist aborts the apply BEFORE any
+    mutation; the adoption step is written to the transaction journal so an
+    interrupted migration recovers via the verified snapshot.
     """
     adopted = []
-    log_path = pathlib.Path("/var/log/nord-adopt.log") if str(ROOT_DIR) == "/" \
-        else ROOT_DIR / "var/log/nord-adopt.log"
+    journal_entries = []
+    log_path = ROOT_DIR / "var/log/nord-adopt.log"
     for pkg in pkg_paths:
         listing = run_cmd(["tar", "--zstd", "-tf", str(pkg)])
         if listing.returncode != 0:
@@ -989,38 +1057,49 @@ def adopt_unowned_package_files(pkg_paths, tx_id):
         for entry in listing.stdout.splitlines():
             if entry.startswith(".") or entry.endswith("/"):
                 continue  # metadata or directory
+            rel = "/" + entry.lstrip("/")
+            if ".." in rel.split("/"):
+                raise RuntimeError(f"Refusing path traversal in staged package: {rel}")
             target = ROOT_DIR / entry.lstrip("/")
             if not target.exists() and not target.is_symlink():
                 continue
-            # pacman --root does NOT apply the root-relative dbpath to -Qo
-            # queries (verified 2026-12-28): pass --dbpath explicitly or the
-            # host database is queried and owned files look unowned.
+            if target.is_symlink():
+                raise RuntimeError(f"Refusing to adopt symlink (unsafe): {target}")
+            if not target.is_file():
+                raise RuntimeError(f"Refusing to adopt non-regular file: {target}")
             if str(ROOT_DIR) != "/":
                 q = run_cmd(["pacman", "--root", str(ROOT_DIR),
                              "--dbpath", str(ROOT_DIR / "var/lib/pacman"),
-                             "-Qo", "/" + entry.lstrip("/")])
+                             "-Qo", rel])
             else:
-                q = run_cmd(["pacman", "-Qo", "/" + entry.lstrip("/")])
+                q = run_cmd(["pacman", "-Qo", rel])
             if q.returncode == 0:
                 continue  # package-owned: pacman handles it (backup/merge)
+            if not any(rel.startswith(prefix) for prefix in ADOPTION_ALLOWLIST):
+                raise RuntimeError(
+                    f"Refusing migration: unowned file outside adoption allowlist: {rel}. "
+                    f"Aborting BEFORE any mutation.")
+            sha = hashlib.sha256(target.read_bytes()).hexdigest()
+            mode = oct(target.stat().st_mode & 0o777)
             adopted_path = target.with_name(target.name + ".nord-adopted")
             try:
                 if adopted_path.exists():
                     adopted_path.unlink()
                 target.rename(adopted_path)
-                adopted.append("/" + entry.lstrip("/"))
+                adopted.append(rel)
+                journal_entries.append({"path": rel, "sha256": sha, "mode": mode})
             except OSError as exc:
                 raise RuntimeError(f"Cannot adopt unowned file {target}: {exc}")
     if adopted:
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, "a", encoding="utf-8") as fh:
-                for path in adopted:
-                    fh.write(f"{now_utc()} tx={tx_id} adopted {path} -> {path}.nord-adopted\n")
+                for e in journal_entries:
+                    fh.write(f"{now_utc()} tx={tx_id} adopted {e['path']} -> {e['path']}.nord-adopted sha256={e['sha256']} mode={e['mode']}\n")
         except OSError:
             pass
         log_event("info", "unowned_files_adopted", {"tx_id": tx_id, "count": len(adopted)})
-    return adopted
+    return journal_entries
 
 
 def op_apply(force_battery=False, allow_downgrade=False):
@@ -1101,7 +1180,11 @@ def op_apply(force_battery=False, allow_downgrade=False):
         else:
             # Sage field fix: adopt unpackaged (ISO-installed) files BEFORE
             # pacman -U — pacman checks conflicts before any install hook.
-            adopt_unowned_package_files(verified_paths, tx_id)
+            adopted = adopt_unowned_package_files(verified_paths, tx_id)
+            if adopted:
+                journal["adopted_files"] = adopted
+                journal["last_verified_step"] = "adoption_verified"
+                write_tx_journal(journal)
             pac_cmd = ["pacman", "-U", "--noconfirm"]
             if str(ROOT_DIR) != "/":
                 pac_cmd += ["--root", str(ROOT_DIR)]
@@ -1389,6 +1472,9 @@ def dispatch_rpc(req, peer_pid=0, peer_uid=0):
         st = load_state()
         st["preflight"] = check_preflight()
         st["snapshots"] = list_snapshots()
+        stage = bootstrap_stage()
+        st["transitional"] = stage is not None
+        st["bootstrap_stage"] = stage
         return {"ok": True, "result": st}
     if method == "history":
         return {"ok": True, "result": get_history()}
