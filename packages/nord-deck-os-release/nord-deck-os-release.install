@@ -25,6 +25,11 @@ merge_os_release_pacnew() {
   local pacnew="${live}.pacnew"
   [[ -f "${pacnew}" ]] || return 0
   [[ -f "${live}" ]] || { mv "${pacnew}" "${live}"; log "adopted ${pacnew} (no live file)"; return 0; }
+  if ! command -v python3 >/dev/null 2>&1; then
+    # Never break a pacman transaction over a metadata merge: keep both files.
+    log "WARNING: python3 unavailable — keeping ${pacnew} for manual merge"
+    return 0
+  fi
   python3 - "${live}" "${pacnew}" <<'PY'
 import json, sys
 live_path, pacnew_path = sys.argv[1], sys.argv[2]
