@@ -988,14 +988,22 @@ NORD_PACKAGES = (
 
 
 def installed_nord_versions():
-    """Installed versions of the 7 NØRD packages (target-root aware)."""
+    """Installed versions of the 7 NØRD packages (target-root aware).
+    Returns {} when pacman is unavailable (CI runners, recovery images) —
+    bootstrap_stage() then reports no transitional state rather than
+    crashing the status path."""
+    if shutil.which("pacman") is None:
+        return {}
     out = {}
     for name in NORD_PACKAGES:
-        if str(ROOT_DIR) != "/":
-            q = run_cmd(["pacman", "--root", str(ROOT_DIR),
-                         "--dbpath", str(ROOT_DIR / "var/lib/pacman"), "-Q", name])
-        else:
-            q = run_cmd(["pacman", "-Q", name])
+        try:
+            if str(ROOT_DIR) != "/":
+                q = run_cmd(["pacman", "--root", str(ROOT_DIR),
+                             "--dbpath", str(ROOT_DIR / "var/lib/pacman"), "-Q", name])
+            else:
+                q = run_cmd(["pacman", "-Q", name])
+        except FileNotFoundError:
+            return {}
         if q.returncode == 0 and q.stdout.strip():
             parts = q.stdout.strip().split()
             if len(parts) == 2:
