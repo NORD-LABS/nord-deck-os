@@ -100,8 +100,11 @@ def make_manifest(pkgs, label):
     }
 
 if bridge_pkg:
-    bridge_items = [p for p in items if p["name"].startswith(f"{bridge_pkg}-")]
-    assert len(bridge_items) == 1, f"Bridge package '{bridge_pkg}' not found exactly once in pkg_dir"
+    bridge_names = tuple(x.strip() for x in bridge_pkg.split(",") if x.strip())
+    bridge_items = [p for p in items
+                    if any(p["name"].startswith(f"{b}-") for b in bridge_names)]
+    assert bridge_items and len(bridge_items) < len(items), \
+        f"Bridge set {bridge_names} must be a strict non-empty subset of pkg_dir"
     full_dir = pathlib.Path(manifest_path).parent / "full"
     full_dir.mkdir(parents=True, exist_ok=True)
     with open(full_dir / "manifest.json", "w", encoding="utf-8") as f:

@@ -135,7 +135,7 @@ jobs:
           REL_VER: ${{ inputs.version }}
           REL_SEQ: ${{ inputs.release_seq }}
           REL_CH: ${{ inputs.channel }}
-          NORD_BRIDGE_PKG: ${{ inputs.publish_bridge && 'nord-update' || '' }}
+          NORD_BRIDGE_PKG: ${{ inputs.publish_bridge && 'nord-update,nord-deck-os-release' || '' }}
         run: |
           docker run --rm -e GPG_KEY -e REL_VER -e REL_SEQ -e REL_CH -e NORD_BRIDGE_PKG -v "$PWD":/src -w /src archlinux:latest bash -c '
             set -euo pipefail
@@ -195,12 +195,15 @@ jobs:
                   assert (repo_dir / fname).exists(), f"full route missing package {fname}"
                   assert (repo_dir / f"{fname}.sig").exists(), f"full route missing {fname}.sig"
               classic = json.loads((site / "updates" / target / "manifest.json").read_text(encoding="utf-8"))
-              assert len(classic.get("packages", [])) == 1, \
-                  "bridge route (classic manifest) must contain exactly the bridge package"
-              assert classic["packages"][0]["name"].startswith("nord-update-"), \
-                  "bridge route must contain nord-update only"
-              assert len(fpkgs) > 1, "full route must contain the complete package set"
-              print(f"OK two-stage bootstrap: bridge=1 pkg (classic), full={len(fpkgs)} pkgs (full/)")
+              allowed_bridge = ("nord-update-", "nord-deck-os-release-")
+              cpkgs = classic.get("packages", [])
+              assert 1 <= len(cpkgs) <= len(allowed_bridge), \
+                  "bridge route (classic manifest) must contain only bridge packages"
+              for cp in cpkgs:
+                  assert any(cp["name"].startswith(a) for a in allowed_bridge), \
+                      f"bridge route contains non-bridge package {cp['name']}"
+              assert len(fpkgs) > len(cpkgs), "full route must be a superset of the bridge"
+              print(f"OK two-stage bootstrap: bridge={len(cpkgs)} pkg(s) (classic), full={len(fpkgs)} pkgs (full/)")
           # No unexpected channel directories may sneak into the site either.
           for ch in ("stable", "beta", "nightly"):
               stray = site / "updates" / ch / "manifest.json"
