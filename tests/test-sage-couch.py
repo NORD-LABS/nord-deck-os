@@ -205,6 +205,30 @@ if "rate limited" not in json.loads(r.stdout).get("error", ""):
     err("rate limiter did not trip after 6 actions/minute")
 ok("CEC rate limiting active (feedback-loop protection)")
 
+# Bus-silent adapter (phys-addr 0.0.0.0) -> validation-required, actions refused
+class SilentSandbox(Sandbox):
+    def _write_fakes(self):
+        super()._write_fakes()
+        (self.bin / "cec-ctl").write_text("""#!/bin/bash
+for arg in "$@"; do
+  if [ "$arg" = "--phys-addr" ]; then echo "Physical Address: 0.0.0.0"; exit 0; fi
+done
+echo "OK"
+exit 0
+""")
+        (self.bin / "cec-ctl").chmod(0o755)
+
+sb = SilentSandbox()
+(sb.sysfs / "class/cec/cec0").mkdir()
+sb.run("master", "hdmi_cec.tv_power", "true")
+r = sb.run("status")
+if json.loads(r.stdout)["hdmi_cec"]["state"] != "validation-required":
+    err("bus-silent adapter must yield validation-required")
+r = sb.run("cec", "tv-on")
+if "bus silent" not in json.loads(r.stdout).get("error", ""):
+    err("actions must be refused on a silent CEC bus")
+ok("bus-silent CEC -> validation-required, actions refused")
+
 # --- 4. Packaging / units ------------------------------------------------------------
 core_pb = (ROOT / "packages/nord-core/PKGBUILD").read_text()
 for needle in ("nord-couch-backend", "99-nord-couch-wake", "99-nord-couch.rules"):

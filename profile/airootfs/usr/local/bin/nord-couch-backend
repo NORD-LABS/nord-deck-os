@@ -306,9 +306,10 @@ def hdmi_cec_status(conf):
         "state": "not-detected",
         "tv_power_allowed": conf["hdmi_cec"]["tv_power"],
         "tv_standby_allowed": conf["hdmi_cec"]["tv_standby"],
-        "note": "CEC support depends on the dock and display chain; support "
-                "for any specific dock/TV is not claimed without physical "
-                "hardware validation.",
+        "note": "CEC support depends on the dock and display chain. SteamOS "
+                "documents CEC for the official Valve dock only; third-party "
+                "docks may not pass CEC (bus silent). Support for any specific "
+                "dock/TV is never claimed without physical validation.",
     }
     for a in adapters:
         entry = dict(a)
@@ -321,6 +322,11 @@ def hdmi_cec_status(conf):
         result["state"] = "not-detected"
     elif not have_ctl:
         result["state"] = "unsupported"   # kernel adapter w/o userspace tool
+    elif not any(a["phys_addr"] and a["phys_addr"] != "0.0.0.0"
+                 for a in result["adapters"]):
+        # Adapter present but bus silent: no display chain / DP->HDMI tunnel
+        # not passing CEC. First-class detectable state (CEC brief §3).
+        result["state"] = "validation-required"
     elif conf["hdmi_cec"]["tv_power"]:
         result["state"] = "enabled"
     else:
@@ -358,6 +364,9 @@ def cec_action(conf, action):
         return {"ok": False, "error": "cec-ctl not available (v4l-utils)"}
     if not st["adapters"]:
         return {"ok": False, "error": "no CEC adapter detected"}
+    if st["state"] == "validation-required":
+        return {"ok": False,
+                "error": "CEC bus silent (no display chain / tunnel not passing CEC) — refusing actions"}
     if action in ("tv-on", "active-source") and not conf["hdmi_cec"]["tv_power"]:
         return {"ok": False, "error": "tv power actions are disabled (opt-in required)"}
     if action == "standby" and not conf["hdmi_cec"]["tv_standby"]:
