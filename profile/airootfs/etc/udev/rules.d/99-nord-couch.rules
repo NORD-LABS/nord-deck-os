@@ -1,0 +1,6 @@
+# NØRD DECK OS — Project Couch: Bluetooth wake re-arm on adapter (re)bind.
+# The backend itself enforces the user's opt-in; without opt-in this is a no-op.
+# 13d3:3553 = IMC Networks (Realtek RTL8822CE-class) BT module on Steam Deck LCD.
+ACTION=="add|bind", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", \
+  ATTR{idVendor}=="13d3", ATTR{idProduct}=="3553", \
+  RUN+="/usr/local/bin/nord-couch-backend arm-wake"

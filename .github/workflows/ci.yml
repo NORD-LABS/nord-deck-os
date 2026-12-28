@@ -78,6 +78,9 @@ jobs:
       - name: Sage Velocity III tests (frame bench math, profile gating, mem profiler)
         run: python3 ./tests/test-sage-velocity.py
 
+      - name: Sage Couch tests (BT wake + CEC opt-ins, simulated sysfs/D-Bus)
+        run: python3 ./tests/test-sage-couch.py
+
       - name: Phase 1 Foundation integration tests
         run: ./tests/test-foundation.sh
 
