@@ -100,8 +100,14 @@ def build_sage_packages(tmp: pathlib.Path, gnupg: pathlib.Path):
     pkgs = sorted(out.glob("*.pkg.tar.zst"))
     if len(pkgs) != 7:
         fail(f"expected 7 Sage packages, got {len(pkgs)}")
-    run(["gpg", "--batch", "--homedir", str(gnupg), "--quick-generate-key",
-         "NORD Crucible III Test <crucible-iii@nord.invalid>", "ed25519", "sign", "never"],
+    params = gnupg / "genkey.params"
+    params.write_text(
+        "%no-protection\nKey-Type: eddsa\nKey-Curve: ed25519\nKey-Usage: sign\n"
+        "Name-Real: NORD Crucible III Test\nName-Email: crucible-iii@nord.invalid\n"
+        "Expire-Date: 0\n%commit\n")
+    # --generate-key with %no-protection: --quick-generate-key times out in
+    # gpg-agent on this host (verified 2026-12-28).
+    run(["gpg", "--batch", "--homedir", str(gnupg), "--generate-key", str(params)],
         env={**os.environ, "GNUPGHOME": str(gnupg)}).check_returncode()
     fpr = run(["gpg", "--batch", "--homedir", str(gnupg), "--with-colons", "--list-secret-keys"],
               env={**os.environ, "GNUPGHOME": str(gnupg)})
