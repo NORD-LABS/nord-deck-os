@@ -120,3 +120,22 @@ jobs:
             ./tests/test-redteam-qemu-vm.sh
             ./tests/test-crucible-uefi-boot.sh
           '
+
+  sage-ota:
+    name: Sage OTA packaging (versions, vercmp, F1 merge logic, zero conflicts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build all NØRD packages + run Sage OTA tests in Arch container
+        run: |
+          docker run --rm -v "$PWD":/src -w /src archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm --needed base-devel python tar zstd pacman-contrib
+            useradd -m builder
+            mkdir -p /src/dist-pkgs
+            chown -R builder:builder /src/dist-pkgs
+            su - builder -c "cd /src && ./scripts/build-nord-packages.sh /src/dist-pkgs"
+            ./tests/test-sage-ota.sh
+          '

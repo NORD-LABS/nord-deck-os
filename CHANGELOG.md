@@ -1,5 +1,13 @@
 # Changelog — NØRD DECK OS
 
+## [Unreleased] — Project Sage (v0.4.0-alpha.1, development)
+
+### sage/ota — Phase 5: OTA packaging, versioning & release pipeline (audit F1/F2/F4/F7)
+- **F1 fixed**: `nord-deck-os-release` no longer hard-codes version/codename/channel. Build-time `NORD_CODENAME` (Sage) / `NORD_DEFAULT_CHANNEL` / `NORD_VERSION_PRETTY`; codename corrected from "Sentinel" to **Sage**; `os-release.json` added to `backup=()`; new `.install` hook merges `.pacnew` version metadata while preserving the user's channel and custom keys (idempotent, logged); `nord-channel.conf` is seeded only when absent — an OTA can never silently switch an installation's channel. Removed the bogus `etc/nord/update.conf` backup entry (owned by `nord-update`).
+- **F2 fixed**: 87 previously unowned NØRD files are now OTA-packaged (161 total, zero conflicts, verified by `build-nord-packages.sh`): session stack (`nord-gaming-session`, `nord-desktop-session`, `nord-session-launcher`, `nord-session-select`, `steamos-session-select`, `session.conf` w/ `backup=`, wayland-sessions, sudoers.d, hypr/omarchy skel-overrides → `nord-core`); Omarchy shell plugins, themes (nord/nord-pistachio/aurora-classic), Heroic TV css, wallpaper-guard unit, onboard docs, Plymouth theme (→ `nord-aurora`); Secure Boot/EAC tooling (→ `nord-recovery`). Purged `__pycache__`/`*.old` junk from airootfs + CI guard in `validate-profile.sh`.
+- **Versioning**: all 7 `nord-*` packages → `0.4.0alpha1-1`; `vercmp` ordering validated in CI (`tests/test-sage-ota.sh`).
+- **F7 fixed** (`nord-update-release.yml`): workflow concurrency serialization; `release_seq` must exceed the highest live manifest seq (anti-replay floor, checked before building); sibling-channel preservation is now mandatory — a previously-live channel that cannot be fully mirrored aborts the release; pre-promotion gate requires every expected channel (target + live siblings) complete with packages, signatures and DBs.
+
 ## [0.3.0-alpha.1] — Project Sentinel, Aegis & Launch (2026-12-27)
 
 ### Project Launch — Final P0 Gates & Production Signing (PR #9–#11)

@@ -1,6 +1,6 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-recovery
-pkgver=0.3.0alpha1
+pkgver=0.4.0alpha1
 pkgrel=1
 pkgdesc="NØRD DECK OS Btrfs, ESP, and desktop rollback recovery utilities"
 arch=('any')
@@ -13,4 +13,13 @@ package() {
   local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
   install -Dm0755 "${root}/usr/local/bin/nord-recovery" "${pkgdir}/usr/local/bin/nord-recovery"
   install -Dm0755 "${root}/usr/local/bin/nord-desktop-rollback" "${pkgdir}/usr/local/bin/nord-desktop-rollback"
+  # Sage F2: NØRD SECURE BOOT / EAC tooling — previously ISO-only. These scripts
+  # are explicitly owner-driven (Secure Boot enrollment, rescue USB, rollback);
+  # they are never executed automatically by any NØRD component.
+  if [[ -d "${root}/usr/share/nord/secure-boot" ]]; then
+    (cd "${root}/usr/share/nord/secure-boot" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0755 "${root}/usr/share/nord/secure-boot/${f#./}" "${pkgdir}/usr/share/nord/secure-boot/${f#./}"
+    done
+  fi
 }

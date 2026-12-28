@@ -1,6 +1,6 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-aurora
-pkgver=0.3.0alpha1
+pkgver=0.4.0alpha1
 pkgrel=1
 pkgdesc="NØRD DECK OS Aurora 2.0 Pistachio design system, shared QML modules, Control Center & Ecosystem apps"
 arch=('any')
@@ -24,4 +24,35 @@ package() {
     [[ -f "${root}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg" ]] && \
       install -Dm0644 "${root}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/nord-${ic}.svg"
   done
+  # Sage F2: Omarchy shell plugins (bar widgets) — previously ISO-only.
+  if [[ -d "${root}/etc/skel/.config/omarchy/plugins" ]]; then
+    (cd "${root}/etc/skel/.config/omarchy/plugins" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0644 "${root}/etc/skel/.config/omarchy/plugins/${f#./}" "${pkgdir}/etc/skel/.config/omarchy/plugins/${f#./}"
+    done
+  fi
+  # Sage F2: Omarchy themes (nord, nord-pistachio, aurora-classic) + Heroic TV css.
+  if [[ -d "${root}/etc/skel/.config/omarchy/themes" ]]; then
+    (cd "${root}/etc/skel/.config/omarchy/themes" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0644 "${root}/etc/skel/.config/omarchy/themes/${f#./}" "${pkgdir}/etc/skel/.config/omarchy/themes/${f#./}"
+    done
+  fi
+  [[ -f "${root}/etc/skel/.config/heroic/themes/nord-deck-tv.css" ]] && \
+    install -Dm0644 "${root}/etc/skel/.config/heroic/themes/nord-deck-tv.css" "${pkgdir}/etc/skel/.config/heroic/themes/nord-deck-tv.css"
+  [[ -f "${root}/etc/skel/.config/systemd/user/nord-wallpaper-guard.service" ]] && \
+    install -Dm0644 "${root}/etc/skel/.config/systemd/user/nord-wallpaper-guard.service" "${pkgdir}/etc/skel/.config/systemd/user/nord-wallpaper-guard.service"
+  # Sage F2: onboard documentation + Plymouth boot theme — previously ISO-only.
+  if [[ -d "${root}/usr/share/nord/docs" ]]; then
+    (cd "${root}/usr/share/nord/docs" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0644 "${root}/usr/share/nord/docs/${f#./}" "${pkgdir}/usr/share/nord/docs/${f#./}"
+    done
+  fi
+  if [[ -d "${root}/usr/share/plymouth/themes/nord-pistachio" ]]; then
+    (cd "${root}/usr/share/plymouth/themes/nord-pistachio" && find . -type f -print0) | \
+    while IFS= read -r -d '' f; do
+      install -Dm0644 "${root}/usr/share/plymouth/themes/nord-pistachio/${f#./}" "${pkgdir}/usr/share/plymouth/themes/nord-pistachio/${f#./}"
+    done
+  fi
 }

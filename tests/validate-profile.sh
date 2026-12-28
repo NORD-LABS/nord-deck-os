@@ -62,6 +62,15 @@ if grep -rInE '(BEGIN (OPENSSH|RSA|EC|PGP) PRIVATE KEY|ghp_[A-Za-z0-9]{20,})' \
   err "possible secret material found in tree"
 fi
 
+# 9. Sage F2 hygiene: no Python bytecode, editor backups or stale repo
+# artifacts may ship inside the image tree.
+if find profile/airootfs -type d -name '__pycache__' | grep -q .; then
+  err "__pycache__ directory found under profile/airootfs"
+fi
+if find profile/airootfs -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '*.old' -o -name '*~' \) | grep -q .; then
+  err "junk file (*.pyc/*.pyo/*.old/*~) found under profile/airootfs"
+fi
+
 if (( fail )); then
   echo "profile validation FAILED" >&2
   exit 1
