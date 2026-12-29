@@ -245,6 +245,11 @@ case "$stage" in
   update-ca-trust extract || fail "update-ca-trust"
   pacman-key --add /root/ota-test-key.asc || fail "pacman-key add"
   pacman-key --lsign-key "$(cat /root/ota-test-fpr)" || fail "pacman-key lsign"
+  # The install copied the unsigned ISO-era nord-local db into the sync dir
+  # (F5 build defect); pacman validates the SYNC copy — repair it with the
+  # production-signed db + sig.
+  cp /opt/nord-local-repo/nord-local.db.tar.zst /var/lib/pacman/sync/nord-local.db || fail "sync db repair"
+  cp /opt/nord-local-repo/nord-local.db.tar.zst.sig /var/lib/pacman/sync/nord-local.db.sig || fail "sync sig repair"
   nord-update check --json > /root/checkA.json || fail "stage A check rc"
   nord-update apply --force-battery --json > /root/applyA.json || fail "stage A apply rc"
   st=$(python3 -c "import json;print(json.load(open('/root/applyA.json'))['state']['status'])")
@@ -355,8 +360,10 @@ if [ "$RC" -eq 0 ]; then
   mkdir -p /mnt/opt/nord-local-repo
   tar -xf /tmp/nord-local-repo.tar -C /mnt/opt/nord-local-repo
   echo "10.0.2.2 {GUEST_HOST}" >> /mnt/etc/hosts
+  mount -o subvol=@home /dev/vda2 /mnt/home || exit 1
   echo "CRUCIBLE-FIXTURE-INTACT" > /mnt/home/deck/crucible-fixture.txt
   chown 1000:1000 /mnt/home/deck/crucible-fixture.txt
+  umount /mnt/home
   echo "# CRUCIBLE-CHANNEL-MARKER" >> /mnt/etc/pacman.d/nord-channel.conf
   umount /mnt
 fi
