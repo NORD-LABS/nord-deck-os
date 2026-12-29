@@ -91,12 +91,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 keys="$tmp/gnupg"
 pacman-key --gpgdir "$keys" --init
 pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos
-# The static /usr/share/pacman/keyrings files can lag behind the live trusted
-# keyring (e.g. lib32-expat signed by a newer packager key). When the caller
-# provides NORD_BUILD_GNUPG_SRC (e.g. the host's /etc/pacman.d/gnupg), use it.
+# Refresh populated keys: static /usr/share/pacman/keyrings files lag behind
+# current packager keys (lib32-expat broke a build on 2026-12-28).
+pacman-key --gpgdir "$keys" --refresh-keys 2>/dev/null || true
+# When the caller provides NORD_BUILD_GNUPG_SRC (e.g. the host's live
+# /etc/pacman.d/gnupg), import its keys WITHOUT dropping populated trusts:
 if [[ -n "${NORD_BUILD_GNUPG_SRC:-}" && -d "${NORD_BUILD_GNUPG_SRC}" ]]; then
-  rm -rf "$keys"
-  cp -a "${NORD_BUILD_GNUPG_SRC}" "$keys"
+  for kr in "${NORD_BUILD_GNUPG_SRC}"/pubring.gpg; do
+    [[ -f "$kr" ]] && pacman-key --gpgdir "$keys" --import < <(gpg --homedir "${NORD_BUILD_GNUPG_SRC}" --export 2>/dev/null) || true
+  done
 fi
 if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
   pacman-key --gpgdir "$keys" --populate nord || true
