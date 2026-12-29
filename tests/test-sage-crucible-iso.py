@@ -173,20 +173,31 @@ def build_repo(tmp: pathlib.Path, pkg_dir: pathlib.Path, gnupg: pathlib.Path, fi
 
 
 def make_certs(tmp: pathlib.Path):
-    """Self-signed CA + server cert for ota-test.nord.local."""
+    """CA + server cert for ota-test.nord.local with full X.509v3 extensions
+    (Python 3.14 rejects certs missing Authority Key Identifier — verified)."""
     certs = tmp / "certs"
     certs.mkdir()
     subj_ca = "/CN=NORD Crucible III Test CA"
     subj_srv = f"/CN={GUEST_HOST}"
-    san = f"subjectAltName=DNS:{GUEST_HOST}"
     run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-         "-keyout", str(certs / "ca.key"), "-out", str(certs / "ca.crt"), "-subj", subj_ca]).check_returncode()
+         "-keyout", str(certs / "ca.key"), "-out", str(certs / "ca.crt"), "-subj", subj_ca,
+         "-addext", "basicConstraints=critical,CA:TRUE",
+         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+         "-addext", "subjectKeyIdentifier=hash"]).check_returncode()
     run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(certs / "srv.key"),
          "-out", str(certs / "srv.csr"), "-subj", subj_srv]).check_returncode()
+    srv_ext = (
+        "[v3]\n"
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{GUEST_HOST}\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n")
     run(["openssl", "x509", "-req", "-in", str(certs / "srv.csr"), "-CA", str(certs / "ca.crt"),
          "-CAkey", str(certs / "ca.key"), "-CAcreateserial", "-days", "2",
          "-out", str(certs / "srv.crt"), "-extfile", "/dev/stdin"],
-        input=f"[v3]\n{san}\n").check_returncode()
+        input=srv_ext).check_returncode()
     return certs
 
 
