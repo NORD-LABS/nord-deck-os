@@ -281,6 +281,28 @@ fi
 
 # --- 5. NØRD configuration ----------------------------------------------
 bold "Applying NØRD DECK OS configuration…"
+# Copy remaining unpackaged live-environment files onto the target — but NEVER
+# files that the freshly pacstrapped nord packages own (F2 root fix 2026-12-28:
+# overwriting packaged files with live copies desynced content from the pacman
+# db — the installed db said 0.3.0alpha1 while the daemon binary on disk was
+# the live 0.4 build, hijacking the OTA onto the full route).
+arch-chroot /mnt pacman -Qlq > /tmp/nord-owned.lst 2>/dev/null || true
+copy_unowned() {
+  local src="$1" f dest
+  if [[ -d "${src}" ]]; then
+    while IFS= read -r f; do
+      grep -qxF "${f}" /tmp/nord-owned.lst && continue
+      dest="/mnt${f}"
+      mkdir -p "$(dirname "${dest}")"
+      cp -a "${f}" "${dest}"
+    done < <(find "${src}" -mindepth 1 \( -type f -o -type l \))
+  elif [[ -e "${src}" ]]; then
+    grep -qxF "${src}" /tmp/nord-owned.lst && return 0
+    dest="/mnt${src}"
+    mkdir -p "$(dirname "${dest}")"
+    cp -a "${src}" "${dest}"
+  fi
+}
 for path in \
   /etc/nord \
   /etc/greetd \
@@ -312,10 +334,9 @@ for path in \
   /etc/plymouth/plymouthd.conf \
   /usr/share/nord \
   /opt/nord-local-repo; do
-  [[ -e "${path}" ]] || continue
-  dest="/mnt${path}"
-  mkdir -p "$(dirname "${dest}")"
-  cp -a "${path}" "${dest}"
+  for expanded in ${path}; do
+    copy_unowned "${expanded}"
+  done
 done
 chmod 0755 /mnt/usr/local/bin/nord-* 2>/dev/null || true
 

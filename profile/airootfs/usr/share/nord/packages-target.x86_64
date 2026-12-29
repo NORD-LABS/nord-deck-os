@@ -20,6 +20,15 @@ haveged
 jq
 unzip
 
+# --- 05-target-only.txt ---
+nord-aurora
+nord-core
+nord-deck-os-release
+nord-keyring
+nord-recovery
+nord-update
+nord-velocity
+
 # --- 20-recovery.txt ---
 btrfs-progs
 cryptsetup
@@ -118,12 +127,3 @@ ryzenadj
 heroic-games-launcher-bin
 sunshine-bin
 noisetorch
-
-# --- 70-nord-os.txt ---
-nord-aurora
-nord-core
-nord-deck-os-release
-nord-keyring
-nord-recovery
-nord-update
-nord-velocity
