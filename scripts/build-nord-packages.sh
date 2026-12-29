@@ -6,6 +6,9 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-${REPO_DIR}/dist-pkgs}"
 mkdir -p "${OUT_DIR}"
+# Remove stale artifacts: CI failed on 2026-12-29 because leftover baseline
+# packages in the output dir collided with the freshly built set.
+rm -f "${OUT_DIR}"/*.pkg.tar.zst "${OUT_DIR}"/*.pkg.tar.xz "${OUT_DIR}"/*.sig 2>/dev/null || true
 export NORD_SRC_ROOT="${REPO_DIR}"
 
 built=0
