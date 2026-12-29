@@ -1,10 +1,47 @@
 # Fortnite compatibility report — NØRD DECK OS on Steam Deck LCD
 
-**Verdict: NOT SUPPORTED** (as of 2026-12-25). Do not expect Fortnite to run
-on this system. No bypass, spoofing or firmware modification is provided or
-recommended.
+> **FINAL PHYSICAL TEST RESULT (2026-12-26) — BLOCKED BY STOCK BIOS IOMMU (EAC code `206`).**
+>
+> **NØRD SECURE BOOT** was physically activated and validated on a real **Steam Deck LCD (Jupiter, stock BIOS `F7A0133`)** with `linux-cachyos-eac 7.3.9-1`, `systemd-boot-cachyos-signed`, `cachyos-eac-signing-key`, `proton-cachyos-slr`, and Heroic Games Launcher (`v2.22.4`):
+> - **19/20 official `eac-status` checks PASSED**, including `[ OK ] Secure Boot is enabled`, `[ OK ] TPM 2.0 found`, `[ OK ] SHA-256 PCR bank is active`, `[ OK ] CachyOS EAC CA is enrolled`, `[ OK ] Lockdown is in integrity mode`, `[ OK ] BPF LSM is active`, `[ OK ] kexec is disabled`, and **`[ OK ] Boot was verified by CachyOS EAC CA` (PCR 7)**.
+> - Official **EAC Linux v2 service (`easyanticheat_eos` v0.1.7)** installed cleanly (`Operation succeeded`) and **EAC Bootstrapper v2.0.0** downloaded the `prod-fn` Linux module (`HTTP 200`).
+> - Launch then exited cleanly (no ban) with **EAC error code `206`**:
+>   > `Launcher finished with: 206, 'This game requires an IOMMU. Enable VT-d or IOMMU in your firmware settings.'`
+> - **Root cause verified on hardware:** stock Valve BIOS `F7A0133` does not expose an ACPI `IVRS` table (`IOMMU_GROUPS=0`), and EAC Linux v2 enforces hardware IOMMU on `prod-fn` as of 2026-12-26. Because NØRD DECK OS never modifies stock firmware or bypasses anti-cheat, **Fortnite remains blocked on stock `F7A0133` firmware** until Valve exposes IOMMU (AMD-Vi) or Epic exempts Steam Deck hardware.
+> - **All other NØRD SECURE BOOT capabilities succeeded:** Secure Boot ON works cleanly on Jupiter `F7A0133` with signed `linux-cachyos-deckify` (default), Gaming Mode, Decky Loader `v4.0.0`, and pre-signed rescue USB booting under Secure Boot ON.
 
-## Why
+---
+
+> **Earlier revision (2026-12-26, pre-activation) — kept for historical record:**
+> A verified community proof-of-concept now exists for this exact
+> hardware (Steam Deck LCD "Jupiter", EndeavourOS + linux-cachyos-eac +
+> sbctl, Secure Boot enabled, steady 60 FPS — r/SteamDeck 1ybb56h), and
+> the CachyOS repo ships all required packages (linux-cachyos-eac
+> 7.3.9-1, systemd-boot-cachyos-signed, cachyos-eac-signing-key — all
+> confirmed present 2026-12-26). Live SSH audit of our Deck: TPM2 ✅,
+> IOMMU ✅, BPF LSM ✅, measured boot ✅ — gaps are only Secure Boot
+> (off), signed kernel (deckify unsigned), lockdown=none, kexec on.
+> Epic FAQ explicitly blesses a separate EAC boot entry, and a failed
+> check = launch error, not a ban.
+>
+> **However**: the working path requires enabling Secure Boot in the
+> Deck UEFI and enrolling db keys (sbctl) — both forbidden by the
+> mission constraints ("no BIOS modification, no SB key enrollment").
+> Under those constraints the verdict stays **NO-GO**. With them
+> relaxed (both actions are reversible settings, not flashes), it
+> becomes **GO** via a dual-entry setup: default entry = deckify kernel,
+> "NORD DECK OS (EAC)" entry = linux-cachyos-eac, lockdown=integrity,
+> kexec disabled. Risk: Nobara warns SB key enrollment on Deck firmware
+> can leave it unbootable — mitigate by keeping the unsigned default
+> entry and testing the EAC entry before deleting anything. Nothing has
+> been applied; awaiting user approval.
+
+**Original verdict (2026-12-25): NOT SUPPORTED** — kept below for the
+record. The 2026-12-26 findings above partially supersede it: the Deck
+firmware DOES expose Secure Boot (proven enabled on Jupiter hardware),
+which the original report missed.
+
+## Why (original analysis, 2026-12-25)
 
 1. **Fortnite on Linux exists since 2026-12-02** — Epic launched a Linux beta
    running the Windows build through Proton with the new **EAC Linux v2**
