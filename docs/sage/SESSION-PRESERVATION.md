@@ -19,8 +19,23 @@ State machine of the work:
 5. ✅ Root causes found + fixed (adoption architecture, rollback topology).
 6. ✅ **Two-stage bootstrap validation PASSED (Crucible II rework, 4 UEFI
    boots, zero mocks, production baseline daemon for stage A).**
-7. 🔄 **Crucible III (authentic Pistachio ISO + production daemon) — RUNNING.**
+7. 🔄 **Crucible III: authentic-ISO testing found TWO more real defects
+   (F5 unsigned nord-local db — FIXED in build.sh; F2 root cause — the ISO
+   never pacstraps the 7 nord packages, so all nord files are unpackaged —
+   FIXED in build.sh + packages.x86_64). Fixed ISO rebuilding.**
 8. ⏳ Failure injection, republish seq=4 with publish_bridge, physical retry.
+
+## 2b. Bridge compatibility matrix (proven 2026-12-28)
+
+- **Deck-like systems (7 nord packages INSTALLED, files owned):** bridge
+  installable by the legacy daemon — file-list diff shows 0.4 nord-update and
+  nord-deck-os-release add ZERO new paths vs 0.3.0alpha1-1 (verified locally).
+- **Fresh installs from the public v0.3.0-alpha.1 ISO:** the nord packages are
+  NEVER installed (only file-copied) → bridge hits unowned-file conflicts.
+  Root fix shipped: nord packages now staged into the offline repo +
+  packages.x86_64, so fresh installs own every file.
+- The physical Deck's preflight showed the 7 packages installed
+  (0.3.0alpha1-1) → it follows the Deck-like path.
 
 ## 2. Two-stage bootstrap architecture (implemented, final design)
 
