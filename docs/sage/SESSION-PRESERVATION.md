@@ -19,10 +19,21 @@ State machine of the work:
 5. ✅ Root causes found + fixed (adoption architecture, rollback topology).
 6. ✅ **Two-stage bootstrap validation PASSED (Crucible II rework, 4 UEFI
    boots, zero mocks, production baseline daemon for stage A).**
-7. 🔄 **Crucible III: authentic-ISO testing found TWO more real defects
-   (F5 unsigned nord-local db — FIXED in build.sh; F2 root cause — the ISO
-   never pacstraps the 7 nord packages, so all nord files are unpackaged —
-   FIXED in build.sh + packages.x86_64). Fixed ISO rebuilding.**
+7. 🔄 **Crucible III: authentic-ISO testing found a CASCADE of real defects,
+   all fixed:**
+   - F5: unsigned nord-local db in the ISO (DatabaseRequired breaks pacman -U
+     on fresh installs) — build.sh syncs signed local-repo + validates.
+   - F6: phantom "owe" package in manifests broke every offline install;
+     offline repo was incomplete (sbctl, sbsigntools, age, ...) — build.sh
+     downloads missing manifest packages.
+   - F2 root: nord packages were never pacstrapped (files unpackaged) —
+     packages.d target-only layer; offline repo stages them.
+   - nord-install cp loop overwrote pacstrapped 0.3 files with live 0.4
+     content (db/disk desync → daemon hijack to full route) — loop now copies
+     unowned files only.
+   - mkarchiso temp keyring robustness (stale packager keys, *-trusted lsign).
+   Fixed ISO (2026.12.29, Pistachio 0.3 baseline) rebuilt repeatedly; final
+   validation run pending.
 8. ⏳ Failure injection, republish seq=4 with publish_bridge, physical retry.
 
 ## 2b. Bridge compatibility matrix (proven 2026-12-28)
