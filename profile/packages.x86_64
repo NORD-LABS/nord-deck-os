@@ -212,3 +212,12 @@ ryzenadj
 heroic-games-launcher-bin
 sunshine-bin
 noisetorch
+
+# --- 70-nord-os.txt ---
+nord-aurora
+nord-core
+nord-deck-os-release
+nord-keyring
+nord-recovery
+nord-update
+nord-velocity

@@ -1,0 +1,11 @@
+# NØRD DECK OS first-party packages (installed on target AND live image).
+# F2 root fix (2026-12-28): previously the installer only file-copied these
+# from the live environment, leaving every NØRD file unpackaged on installed
+# systems — any pacman OTA then hit "exists in filesystem" conflicts.
+nord-aurora
+nord-core
+nord-deck-os-release
+nord-keyring
+nord-recovery
+nord-update
+nord-velocity
