@@ -63,7 +63,7 @@ mkdir -p "${PROFILE}/airootfs/usr/share/nord/docs" "${PROFILE}/airootfs/usr/shar
 cp -f "${REPO_DIR}/profile/packages.x86_64" "${PROFILE}/airootfs/usr/share/nord/packages.x86_64"
 cp -f "${REPO_DIR}/profile/packages-target.x86_64" "${PROFILE}/airootfs/usr/share/nord/packages-target.x86_64"
 sed "s|@NORD_LOCAL_REPO@|/opt/nord-local-repo|g" \
-  "${REPO_DIR}/profile/pacman.conf" > "${PROFILE}/airootfs/usr/share/nord/pacman.conf"
+  "${REPO_DIR}/profile/pacman.conf" | sed '/^\[nord-offline\]$/,$d' > "${PROFILE}/airootfs/usr/share/nord/pacman.conf"
 if compgen -G "${REPO_DIR}/docs/*.md" > /dev/null; then
   cp -f "${REPO_DIR}/docs/"*.md "${PROFILE}/airootfs/usr/share/nord/docs/"
 fi
@@ -192,6 +192,7 @@ fi
 sed -e "/^\\[options\\]$/a GPGDir = $keys" \
     -e "s|@NORD_LOCAL_REPO@|${REPO_DIR}/local-repo|g" \
     "${PROFILE}/pacman.conf" > "$tmp/pacman.conf"
+  sed -i "s|@NORD_OFFLINE_REPO@|${PROFILE}/airootfs/opt/pkg-cache|g" "$tmp/pacman.conf"
 
 if (( DEV_UNSIGNED )); then
   sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
