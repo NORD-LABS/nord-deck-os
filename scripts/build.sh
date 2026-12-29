@@ -89,18 +89,24 @@ tmp=$(mktemp -d /tmp/nord-archiso.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 
 keys="$tmp/gnupg"
-pacman-key --gpgdir "$keys" --init
-pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos
-# Refresh populated keys: static /usr/share/pacman/keyrings files lag behind
-# current packager keys (lib32-expat broke a build on 2026-12-28).
-pacman-key --gpgdir "$keys" --refresh-keys 2>/dev/null || true
-# When the caller provides NORD_BUILD_GNUPG_SRC (e.g. the host's live
-# /etc/pacman.d/gnupg), import its keys WITHOUT dropping populated trusts:
 if [[ -n "${NORD_BUILD_GNUPG_SRC:-}" && -d "${NORD_BUILD_GNUPG_SRC}" ]]; then
-  for kr in "${NORD_BUILD_GNUPG_SRC}"/pubring.gpg; do
-    [[ -f "$kr" ]] && pacman-key --gpgdir "$keys" --import < <(gpg --homedir "${NORD_BUILD_GNUPG_SRC}" --export 2>/dev/null) || true
-  done
+  # Use the caller's live trusted keyring (static keyring files lag behind
+  # current packager keys — lib32-expat broke a build on 2026-12-28).
+  cp -a "${NORD_BUILD_GNUPG_SRC}" "$keys"
+else
+  pacman-key --gpgdir "$keys" --init
 fi
+pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos || true
+# Trust every db-signing key named by a *-trusted file: the source keyring's
+# own trusts may predate or miss them (cachyos "unknown trust" 2026-12-28).
+for tf in /usr/share/pacman/keyrings/*-trusted; do
+  [[ -f "$tf" ]] || continue
+  kg="${tf%-trusted}.gpg"
+  [[ -f "$kg" ]] && pacman-key --gpgdir "$keys" --add "$kg" 2>/dev/null || true
+  grep -oE '[0-9A-Fa-f]{40}' "$tf" | while read -r fpr; do
+    pacman-key --gpgdir "$keys" --lsign-key "$fpr" 2>/dev/null || true
+  done
+done
 if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
   pacman-key --gpgdir "$keys" --populate nord || true
   # Robustness (2026-12-28): the host keyrings dir may lack nord.gpg/nord-trusted,
