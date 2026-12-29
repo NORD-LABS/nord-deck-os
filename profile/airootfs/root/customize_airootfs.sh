@@ -72,6 +72,8 @@ done
 #    the image instead.
 sed -i '/^GPGDir = /d' /etc/pacman.conf
 sed -i 's|file://.*/local-repo|file:///opt/nord-local-repo|' /etc/pacman.conf
+sed -i 's|file://.*@NORD_OFFLINE_REPO@|file:///opt/pkg-cache|' /etc/pacman.conf
+sed -i 's|@NORD_OFFLINE_REPO@|/opt/pkg-cache|' /etc/pacman.conf
 
 echo "[nord] customize_airootfs: initramfs rebuilt with archiso hooks."
 
