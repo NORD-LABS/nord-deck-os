@@ -312,6 +312,23 @@ echo "session=gaming" > "${TMP}/mnt/etc/nord/session.conf"
 echo "# v0.3 ISO sudoers" > "${TMP}/mnt/etc/sudoers.d/nord-session"
 echo "[Desktop Entry]" > "${TMP}/mnt/usr/share/wayland-sessions/nord-gaming.desktop"
 echo "[Desktop Entry]" > "${TMP}/mnt/usr/share/wayland-sessions/nord-desktop.desktop"
+# Deck-replica unowned set (condition 3, 2026-12-28): files the v0.3-era ISO
+# cp loop placed unowned on the Deck AND that the 0.4 packages now own — every
+# one must be adopted by stage B (allowlist-covered, .nord-adopted backup kept).
+DECK_UNOWNED=(
+  "usr/share/nord/skel-overrides/.config/hypr/hyprland.lua"
+  "etc/skel/.config/omarchy/themes/nord/colors.toml"
+  "etc/skel/.config/omarchy/plugins/nord.gaming-mode/manifest.json"
+  "etc/skel/.config/heroic/themes/nord-deck-tv.css"
+  "etc/skel/.config/systemd/user/nord-wallpaper-guard.service"
+  "usr/share/nord/docs/known-issues.md"
+  "usr/share/nord/secure-boot/nord-eac-boot.sh"
+  "usr/share/plymouth/themes/nord-pistachio/nord-pistachio.plymouth"
+)
+for rel in "${DECK_UNOWNED[@]}"; do
+  mkdir -p "${TMP}/mnt/$(dirname "${rel}")"
+  echo "# v0.3 ISO-installed unowned content: ${rel}" > "${TMP}/mnt/${rel}"
+done
 echo "KERNEL-VERSION-A" > "${TMP}/mnt/boot/vmlinuz-marker"
 
 cp "${OVMF_VARS_SRC}" "${TMP}/OVMF_VARS.fd"
@@ -488,6 +505,13 @@ for f in nord-gaming-session nord-session-select steamos-session-select; do
   [[ -f "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" ]] || fail "F2: ${f} not adopted (.nord-adopted backup missing)"
   [[ -f "${TMP}/mnt/usr/local/bin/${f}" ]] || fail "F2: ${f} missing after adoption"
   grep -q "v0.3 ISO-installed" "${TMP}/mnt/usr/local/bin/${f}.nord-adopted" || fail "F2: ${f}.nord-adopted lost original content"
+done
+# Deck-replica: every planted unowned file must have been adopted with backup.
+for rel in "${DECK_UNOWNED[@]}"; do
+  [[ -f "${TMP}/mnt/${rel}.nord-adopted" ]] || fail "F2: ${rel} not adopted"
+  [[ -f "${TMP}/mnt/${rel}" ]] || fail "F2: ${rel} missing after adoption"
+  grep -q "v0.3 ISO-installed unowned content" "${TMP}/mnt/${rel}.nord-adopted" \
+    || fail "F2: ${rel}.nord-adopted lost original content"
 done
 [[ -f "${TMP}/mnt/etc/nord/session.conf" ]] || fail "session.conf missing after upgrade"
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost after stage B"
