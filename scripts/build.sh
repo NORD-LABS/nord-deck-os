@@ -123,9 +123,24 @@ if [[ -d "${CACHE_SRC}" ]]; then
   for f in "${CACHE_SRC}"/*.pkg.tar.zst "${CACHE_SRC}"/*.pkg.tar.xz; do
     [[ "${f}" == *.sig ]] && continue
     bn="$(basename "${f}")"
-    ln -f "${f}" "${CACHE_DST}/${bn}" 2>/dev/null || cp -f "${f}" "${CACHE_DST}/${bn}"
-    [[ -f "${f}.sig" ]] && (ln -f "${f}.sig" "${CACHE_DST}/${bn}.sig" 2>/dev/null || cp -f "${f}.sig" "${CACHE_DST}/${bn}.sig")
-    pkgs+=("./${bn}")
+    cp -f "${f}" "${CACHE_DST}/${bn}"
+    [[ -f "${f}.sig" ]] && cp -f "${f}.sig" "${CACHE_DST}/${bn}.sig"
+    pkgs+=("${bn}")
+    staged=$((staged + 1))
+  done
+  # F2 root fix: the 7 NØRD packages MUST be in the offline repo so
+  # nord-install pacstraps them (files OWNED). Without this the installer only
+  # file-copied /usr/local/bin/nord-*, leaving every NØRD file unpackaged and
+  # any future pacman transaction hitting "exists in filesystem" conflicts.
+  NORD_BUILT="${NORD_BUILT_PKGS:-${REPO_DIR}/dist-pkgs}"
+  if [[ ! -d "${NORD_BUILT}" ]] || ! compgen -G "${NORD_BUILT}/nord-*.pkg.tar.zst" > /dev/null; then
+    echo "Building NØRD packages for the offline repo…"
+    "${REPO_DIR}/scripts/build-nord-packages.sh" "${NORD_BUILT}"
+  fi
+  for f in "${NORD_BUILT}"/nord-*.pkg.tar.zst; do
+    bn="$(basename "${f}")"
+    cp -f "${f}" "${CACHE_DST}/${bn}"
+    pkgs+=("${bn}")
     staged=$((staged + 1))
   done
   if (( staged > 0 )); then
