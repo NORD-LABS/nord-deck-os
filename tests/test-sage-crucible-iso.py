@@ -373,7 +373,7 @@ poweroff -f
 
 
 def main():
-    iso = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else (
+    iso = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else (
         REPO / "out/v0.3.0-alpha.1-final/nord-deck-os-0.3.0-alpha.1-x86_64.iso")
     if not iso.is_file():
         fail(f"ISO not found: {iso}", 2)
@@ -465,11 +465,15 @@ def main():
         # and the root autologin shell lives on tty1 (VGA). We drive it blind:
         # probe the shell by echoing to /dev/ttyS0 until it answers.
         print("  Booting real Pistachio ISO via OVMF (KVM) ...")
-        proc = subprocess.Popen(qemu_cmd(serial_live, True), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        qemu_err = open(tmp / "qemu-live.err", "w")
+        proc = subprocess.Popen(qemu_cmd(serial_live, True), stdout=subprocess.DEVNULL, stderr=qemu_err)
         # Wait out the systemd-boot countdown before typing (keystrokes during
         # the menu would land in its editor). Afterwards, early keystrokes are
         # buffered by tty1 and execute once the autologin shell opens.
         if not wait_for_marker(serial_live, "Boot in 1s", 180):
+            qemu_err.close()
+            err_tail = (tmp / "qemu-live.err").read_text(errors="replace")[-800:] if (tmp / "qemu-live.err").exists() else ""
+            print(f"qemu rc={proc.poll()} stderr: {err_tail}", file=sys.stderr)
             fail("systemd-boot countdown never appeared on serial")
         shell_ready = False
         deadline = time.time() + 6 * 60
