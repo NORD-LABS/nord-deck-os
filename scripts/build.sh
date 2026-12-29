@@ -165,6 +165,24 @@ if [[ -d "${CACHE_SRC}" ]]; then
     pkgs+=("${bn}")
     staged=$((staged + 1))
   done
+  # Offline installs failed on 2026-12-28 with "target not found" for manifest
+  # packages absent from the host cache (sbctl, sbsigntools, age, ...). The
+  # offline repo MUST be complete for the install manifest — download any
+  # missing package through the build's repo configuration.
+  if compgen -G "${REPO_DIR}/profile/packages-target.x86_64" > /dev/null; then
+    mapfile -t want_pkgs < <(grep -vE '^\s*(#|$)' "${REPO_DIR}/profile/packages-target.x86_64")
+    missing_pkgs=()
+    for p in "${want_pkgs[@]}"; do
+      compgen -G "${CACHE_DST}/${p}-*.pkg.tar.zst" > /dev/null || \
+        compgen -G "${CACHE_DST}/${p}-*.pkg.tar.xz" > /dev/null || missing_pkgs+=("${p}")
+    done
+    if (( ${#missing_pkgs[@]} > 0 )); then
+      echo "Downloading ${#missing_pkgs[@]} missing offline packages: ${missing_pkgs[*]}"
+      sed "s|@NORD_LOCAL_REPO@|${REPO_DIR}/local-repo|g" "${REPO_DIR}/profile/pacman.conf" > "${CACHE_DST}/sw.conf"
+      pacman -Sw --noconfirm --config "${CACHE_DST}/sw.conf" --cachedir "${CACHE_DST}" "${missing_pkgs[@]}"
+      rm -f "${CACHE_DST}/sw.conf"
+    fi
+  fi
   if (( staged > 0 )); then
     (cd "${CACHE_DST}" && rm -f nord-offline.db* nord-offline.files* && repo-add nord-offline.db.tar.zst "${pkgs[@]}")
   fi

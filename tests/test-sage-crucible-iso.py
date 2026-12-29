@@ -346,6 +346,11 @@ sys.exit(os.waitstatus_to_exitcode(st))
 PY
 RC=$?
 echo "INSTALL_RC=$RC"
+if [ "$RC" -ne 0 ]; then
+  echo "INSTALL_FAILED_RC=$RC"
+  echo "LIVE_STAGE_COMPLETE"
+  poweroff -f
+fi
 if [ "$RC" -eq 0 ]; then
   mount -o subvol=@ /dev/vda2 /mnt || exit 1
   cp /tmp/guest-driver.sh /mnt/usr/local/bin/nord-crucible-iii
@@ -509,6 +514,10 @@ def main():
             tail = serial_live.read_text(errors="replace")[-3000:] if serial_live.exists() else ""
             print(tail, file=sys.stderr)
             fail("live install stage did not complete in 20 min")
+        if "INSTALL_FAILED_RC" in serial_live.read_text(errors="replace"):
+            tail = serial_live.read_text(errors="replace")[-4000:]
+            print(tail, file=sys.stderr)
+            fail("nord-install exited non-zero (see INSTALL_FAILED_RC above)")
         proc.wait(timeout=60)
         print("  [PASS] real Pistachio install complete; guest OTA files injected")
 
