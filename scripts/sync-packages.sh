@@ -22,7 +22,14 @@ assemble() {
     for f in "${PKGD}"/*.txt; do
       local base
       base="$(basename "${f}")"
+      # 10-live-iso.txt: live-only (never installed on target).
+      # 05-target-only.txt: target-only (never installed into the live image —
+      # its files already exist unpackaged in the live airootfs; installing
+      # them there would hit F2 "exists in filesystem" conflicts).
       if [[ "${mode}" == "target" && "${base}" == "10-live-iso.txt" ]]; then
+        continue
+      fi
+      if [[ "${mode}" == "iso" && "${base}" == "05-target-only.txt" ]]; then
         continue
       fi
       echo
