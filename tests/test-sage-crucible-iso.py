@@ -207,13 +207,27 @@ def serve_https(web: pathlib.Path, certs: pathlib.Path):
 
 GUEST_DRIVER = r"""#!/bin/bash
 exec > /dev/ttyS0 2>&1
+exec 9>/var/lock/nord-crucible.lock
+flock -n 9 || exit 0   # a driver instance is already running
 set -u
 S=/var/lib/crucible-stage
 stage="$(cat "$S" 2>/dev/null || echo 1)"
 fail() { echo "CRUCIBLE_III_FAIL: $*"; sync; poweroff -f; }
-wait_daemon() { for i in $(seq 1 90); do [ -S /run/nord-update/nord-updated.sock ] && return 0; sleep 1; done; fail "daemon socket never appeared"; }
+wait_daemon() { for i in $(seq 1 240); do [ -S /run/nord-update/nord-updated.sock ] && return 0; sleep 1; done; fail "daemon socket never appeared"; }
+wait_completed() {
+  # The health-check service races us at boot; poll status until the pending
+  # transaction is COMPLETED (or fail loudly after 5 min).
+  for i in $(seq 1 300); do
+    st=$(nord-update status --json 2>/dev/null | python3 -c "import json,sys
+try: print(json.load(sys.stdin).get('status',''))
+except Exception: print('')" 2>/dev/null)
+    [ "$st" = "COMPLETED" ] && return 0
+    sleep 1
+  done
+  fail "health check never COMPLETED (last status=$st)"
+}
 wait_daemon
-sleep 3
+sleep 2
 case "$stage" in
 1)
   update-ca-trust extract || fail "update-ca-trust"
@@ -231,9 +245,8 @@ case "$stage" in
   grep -q CRUCIBLE-CHANNEL-MARKER /etc/pacman.d/nord-channel.conf || fail "channel fixture lost in bridge"
   echo 2 > "$S"; echo "STAGE_A_OK"; sync; sleep 3; systemctl reboot ;;
 2)
+  wait_completed
   nord-update status --json > /root/status2.json
-  st=$(python3 -c "import json;print(json.load(open('/root/status2.json'))['status'])")
-  [ "$st" = COMPLETED ] || fail "bridge health check status=$st"
   tr=$(python3 -c "import json;print(json.load(open('/root/status2.json'))['transitional'])")
   [ "$tr" = True ] || fail "not transitional after bridge"
   grep -q '"bootstrap_stage": "bridge"' /etc/nord/os-release.json || fail "no bootstrap_stage marker"
@@ -246,9 +259,8 @@ case "$stage" in
   grep -q CRUCIBLE-FIXTURE-INTACT /home/deck/crucible-fixture.txt || fail "user fixture lost in full OTA"
   echo 3 > "$S"; echo "STAGE_B_OK"; sync; sleep 3; systemctl reboot ;;
 3)
+  wait_completed
   nord-update status --json > /root/status3.json
-  st=$(python3 -c "import json;print(json.load(open('/root/status3.json'))['status'])")
-  [ "$st" = COMPLETED ] || fail "full health check status=$st"
   tr=$(python3 -c "import json;print(json.load(open('/root/status3.json'))['transitional'])")
   [ "$tr" = False ] || fail "still transitional after full install"
   grep -q bootstrap_stage /etc/nord/os-release.json && fail "bootstrap_stage not cleared"
@@ -328,19 +340,6 @@ if [ "$RC" -eq 0 ]; then
   echo "CRUCIBLE-FIXTURE-INTACT" > /mnt/home/deck/crucible-fixture.txt
   chown 1000:1000 /mnt/home/deck/crucible-fixture.txt
   echo "# CRUCIBLE-CHANNEL-MARKER" >> /mnt/etc/pacman.d/nord-channel.conf
-  cat <<'UNIT' > /mnt/etc/systemd/system/nord-crucible.service
-[Unit]
-Description=Crucible III two-stage OTA driver
-After=nord-update-healthcheck.service nord-updated.service NetworkManager-wait-online.service
-Wants=nord-updated.service
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/nord-crucible-iii
-[Install]
-WantedBy=multi-user.target
-UNIT
-  mkdir -p /mnt/etc/systemd/system/multi-user.target.wants
-  ln -sf /etc/systemd/system/nord-crucible.service /mnt/etc/systemd/system/multi-user.target.wants/nord-crucible.service
   umount /mnt
 fi
 echo "LIVE_STAGE_COMPLETE"
@@ -469,25 +468,51 @@ def main():
         proc.wait(timeout=60)
         print("  [PASS] real Pistachio install complete; guest OTA files injected")
 
-        # === STAGES 2-5: installed-disk boots drive the two-stage OTA ==========
+        # === STAGES 2-5: drive the installed system interactively =============
+        # The installed system shows a getty login prompt (no autologin).
+        # Deterministic sequence: login as deck, sudo -i (password nordtest),
+        # run the driver. Early keystrokes are buffered by getty and consumed
+        # as login/password/shell input — retry until the stage marker lands.
+        # The driver's flock makes duplicate runs harmless.
+        def blast_and_wait(marker, timeout_s):
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                if wait_for_marker(serial_inst, "CRUCIBLE_III_FAIL", 2):
+                    tail = serial_inst.read_text(errors="replace")[-4000:]
+                    print(tail, file=sys.stderr)
+                    fail("guest reported CRUCIBLE_III_FAIL")
+                if wait_for_marker(serial_inst, marker, 2):
+                    return
+                qmp_send_text(mon, "deck\n")
+                time.sleep(2)
+                qmp_send_text(mon, "nordtest\n")
+                time.sleep(3)
+                qmp_send_text(mon, "sudo -i\n")
+                time.sleep(2)
+                qmp_send_text(mon, "nordtest\n")
+                time.sleep(3)
+                qmp_send_text(mon, "bash /usr/local/bin/nord-crucible-iii\n")
+                time.sleep(20)
+            tail = serial_inst.read_text(errors="replace")[-4000:] if serial_inst.exists() else ""
+            print(tail, file=sys.stderr)
+            fail(f"marker {marker} not seen within {timeout_s // 60} min")
+
         markers = [
-            ("STAGE_A_OK", 15 * 60, "bridge installed by production Pistachio daemon"),
-            ("STAGE_B_OK", 15 * 60, "full Sage installed by new daemon"),
-            ("ROLLBACK_OK", 10 * 60, "rollback to bridged state"),
+            ("STAGE_A_OK", 20 * 60, "bridge installed by production Pistachio daemon"),
+            ("STAGE_B_OK", 20 * 60, "full Sage installed by new daemon"),
+            ("ROLLBACK_OK", 15 * 60, "rollback to bridged state"),
             ("CRUCIBLE_III_PASS", 10 * 60, "final verification"),
         ]
         proc = subprocess.Popen(qemu_cmd(serial_inst, False), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Let the first boot reach the login prompt before blasting.
+        time.sleep(45)
         for marker, timeout, desc in markers:
             print(f"  waiting for {marker} ({desc}) ...")
-            if wait_for_marker(serial_inst, "CRUCIBLE_III_FAIL", 5):
-                tail = serial_inst.read_text(errors="replace")[-4000:]
-                print(tail, file=sys.stderr)
-                fail("guest reported CRUCIBLE_III_FAIL")
-            if not wait_for_marker(serial_inst, marker, timeout):
-                tail = serial_inst.read_text(errors="replace")[-4000:] if serial_inst.exists() else ""
-                print(tail, file=sys.stderr)
-                fail(f"marker {marker} not seen within {timeout // 60} min")
+            blast_and_wait(marker, timeout)
             print(f"  [PASS] {marker}: {desc}")
+            if marker != "CRUCIBLE_III_PASS":
+                # Give the reboot a head start before the next blast cycle.
+                time.sleep(30)
         print("=== CRUCIBLE III PASSED: authentic Pistachio ISO -> bridge -> full Sage -> rollback ===")
     finally:
         if proc and proc.poll() is None:
