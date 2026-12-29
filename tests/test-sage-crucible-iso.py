@@ -308,6 +308,7 @@ curl -fsSL http://10.0.2.2:{web_port}/ota-test-key.asc -o /tmp/ota-test-key.asc 
 curl -fsSL http://10.0.2.2:{web_port}/nord-test.gpg -o /tmp/nord-test.gpg || exit 1
 curl -fsSL http://10.0.2.2:{web_port}/guest-update.conf -o /tmp/guest-update.conf || exit 1
 curl -fsSL http://10.0.2.2:{web_port}/nord-local-repo.tar -o /tmp/nord-local-repo.tar || exit 1
+curl -fsSL http://10.0.2.2:{web_port}/authorized_keys -o /tmp/authorized_keys || exit 1
 python3 - <<'PY'
 import os, pty, select, sys, time
 pid, fd = pty.fork()
@@ -362,8 +363,15 @@ if [ "$RC" -eq 0 ]; then
   echo "10.0.2.2 {GUEST_HOST}" >> /mnt/etc/hosts
   mount -o subvol=@home /dev/vda2 /mnt/home || exit 1
   echo "CRUCIBLE-FIXTURE-INTACT" > /mnt/home/deck/crucible-fixture.txt
-  chown 1000:1000 /mnt/home/deck/crucible-fixture.txt
+  mkdir -p /mnt/home/deck/.ssh
+  cp /tmp/authorized_keys /mnt/home/deck/.ssh/authorized_keys
+  chmod 700 /mnt/home/deck/.ssh
+  chmod 600 /mnt/home/deck/.ssh/authorized_keys
+  chown -R 1000:1000 /mnt/home/deck/.ssh /mnt/home/deck/crucible-fixture.txt
   umount /mnt/home
+  # Test-scoped passwordless sudo for the driver only (ssh-driven stages).
+  echo "deck ALL=(root) NOPASSWD: /usr/local/bin/nord-crucible-iii" > /mnt/etc/sudoers.d/crucible
+  chmod 440 /mnt/etc/sudoers.d/crucible
   echo "# CRUCIBLE-CHANNEL-MARKER" >> /mnt/etc/pacman.d/nord-channel.conf
   umount /mnt
 fi
@@ -420,6 +428,11 @@ def main():
     (tmp / "guest-driver").write_text(GUEST_DRIVER)
     # Production-signed [nord-local] repo for the guest repair (see live script).
     run(["tar", "-cf", str(tmp / "nord-local-repo.tar"), "-C", str(REPO / "local-repo"), "."]).check_returncode()
+    # SSH access for the guest driver (keyboard driving is unreliable: the
+    # installed system boots to a graphical greeter on the fixed ISO).
+    run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "crucible-iii",
+         "-f", str(tmp / "guest_key")], ).check_returncode()
+    (tmp / "authorized_keys").write_text((tmp / "guest_key.pub").read_text())
 
     # Plain HTTP server for the live-stage bootstrap (guest fetches 4 small files).
     class LiveHandler(http.server.SimpleHTTPRequestHandler):
@@ -451,7 +464,7 @@ def main():
              "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
              "-drive", f"if=pflash,format=raw,file={ovmf_vars}",
              "-drive", f"file={disk_img},if=virtio,format=qcow2",
-             "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+             "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:10022-:22", "-device", "virtio-net-pci,netdev=n0",
              "-serial", f"file:{serial}", "-monitor", f"unix:{mon},server,nowait",
              "-display", "none"]
         if with_iso:
@@ -499,14 +512,18 @@ def main():
         proc.wait(timeout=60)
         print("  [PASS] real Pistachio install complete; guest OTA files injected")
 
-        # === STAGES 2-5: drive the installed system interactively =============
-        # The installed system shows a getty login prompt (no autologin).
-        # Deterministic sequence: login as deck, sudo -i (password nordtest),
-        # run the driver. Early keystrokes are buffered by getty and consumed
-        # as login/password/shell input — retry until the stage marker lands.
-        # The driver's flock makes duplicate runs harmless.
-        def blast_and_wait(marker, timeout_s):
+        # === STAGES 2-5: drive the installed system over SSH ==================
+        # The installed system boots to a graphical greeter (keyboard driving
+        # proved unreliable). SSH with an injected key + a sudoers drop-in
+        # scoped to the driver. Markers still arrive on the serial log.
+        ssh_base = ["ssh", "-i", str(tmp / "guest_key"), "-p", "10022",
+                    "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5",
+                    "deck@127.0.0.1"]
+
+        def ssh_trigger_and_wait(marker, timeout_s):
             deadline = time.time() + timeout_s
+            last_try = 0.0
             while time.time() < deadline:
                 if wait_for_marker(serial_inst, "CRUCIBLE_III_FAIL", 2):
                     tail = serial_inst.read_text(errors="replace")[-4000:]
@@ -514,16 +531,12 @@ def main():
                     fail("guest reported CRUCIBLE_III_FAIL")
                 if wait_for_marker(serial_inst, marker, 2):
                     return
-                qmp_send_text(mon, "deck\n")
-                time.sleep(2)
-                qmp_send_text(mon, "nordtest\n")
+                # Retry the trigger every ~15 s: during boot/reboot ssh simply
+                # refuses, and the driver's flock makes repeat runs harmless.
+                if time.time() - last_try > 15:
+                    run(ssh_base + ["sudo /usr/local/bin/nord-crucible-iii"])
+                    last_try = time.time()
                 time.sleep(3)
-                qmp_send_text(mon, "sudo -i\n")
-                time.sleep(2)
-                qmp_send_text(mon, "nordtest\n")
-                time.sleep(3)
-                qmp_send_text(mon, "bash /usr/local/bin/nord-crucible-iii\n")
-                time.sleep(20)
             tail = serial_inst.read_text(errors="replace")[-4000:] if serial_inst.exists() else ""
             print(tail, file=sys.stderr)
             fail(f"marker {marker} not seen within {timeout_s // 60} min")
@@ -535,15 +548,15 @@ def main():
             ("CRUCIBLE_III_PASS", 10 * 60, "final verification"),
         ]
         proc = subprocess.Popen(qemu_cmd(serial_inst, False), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # Let the first boot reach the login prompt before blasting.
-        time.sleep(45)
+        # Give sshd time to come up on the first installed boot.
+        time.sleep(20)
         for marker, timeout, desc in markers:
             print(f"  waiting for {marker} ({desc}) ...")
-            blast_and_wait(marker, timeout)
+            ssh_trigger_and_wait(marker, timeout)
             print(f"  [PASS] {marker}: {desc}")
             if marker != "CRUCIBLE_III_PASS":
-                # Give the reboot a head start before the next blast cycle.
-                time.sleep(30)
+                # The driver reboots the guest; give sshd time to come back.
+                time.sleep(20)
         print("=== CRUCIBLE III PASSED: authentic Pistachio ISO -> bridge -> full Sage -> rollback ===")
     finally:
         if proc and proc.poll() is None:
