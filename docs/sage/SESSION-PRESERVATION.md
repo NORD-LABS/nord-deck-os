@@ -19,8 +19,13 @@ State machine of the work:
 5. ✅ Root causes found + fixed (adoption architecture, rollback topology).
 6. ✅ **Two-stage bootstrap validation PASSED (Crucible II rework, 4 UEFI
    boots, zero mocks, production baseline daemon for stage A).**
-7. 🔄 **Crucible III: authentic-ISO testing found a CASCADE of real defects,
-   all fixed:**
+7. ✅ **Crucible III PASSED on the authentic Pistachio ISO** (2026-12-28):
+   real nord-install --offline (nord packages now OWNED), production 0.3
+   daemon installed the bridge (STAGE_A_OK), new daemon installed full Sage
+   (STAGE_B_OK), rollback to bridged state verified (ROLLBACK_OK), final
+   state: nord-update+nord-deck-os-release 0.4.0alpha1-2, nord-core
+   0.3.0alpha1-1, fixture CRUCIBLE-FIXTURE-INTACT, channel marker preserved.
+   Defect cascade found & fixed along the way:
    - F5: unsigned nord-local db in the ISO (DatabaseRequired breaks pacman -U
      on fresh installs) — build.sh syncs signed local-repo + validates.
    - F6: phantom "owe" package in manifests broke every offline install;
@@ -32,8 +37,6 @@ State machine of the work:
      content (db/disk desync → daemon hijack to full route) — loop now copies
      unowned files only.
    - mkarchiso temp keyring robustness (stale packager keys, *-trusted lsign).
-   Fixed ISO (2026.12.29, Pistachio 0.3 baseline) rebuilt repeatedly; final
-   validation run pending.
 8. ⏳ Failure injection, republish seq=4 with publish_bridge, physical retry.
 
 ## 2b. Bridge compatibility matrix (proven 2026-12-28)
