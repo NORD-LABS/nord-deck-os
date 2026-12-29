@@ -91,6 +91,13 @@ trap 'rm -rf -- "$tmp"' EXIT
 keys="$tmp/gnupg"
 pacman-key --gpgdir "$keys" --init
 pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos
+# The static /usr/share/pacman/keyrings files can lag behind the live trusted
+# keyring (e.g. lib32-expat signed by a newer packager key). When the caller
+# provides NORD_BUILD_GNUPG_SRC (e.g. the host's /etc/pacman.d/gnupg), use it.
+if [[ -n "${NORD_BUILD_GNUPG_SRC:-}" && -d "${NORD_BUILD_GNUPG_SRC}" ]]; then
+  rm -rf "$keys"
+  cp -a "${NORD_BUILD_GNUPG_SRC}" "$keys"
+fi
 if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
   pacman-key --gpgdir "$keys" --populate nord || true
   # Robustness (2026-12-28): the host keyrings dir may lack nord.gpg/nord-trusted,
