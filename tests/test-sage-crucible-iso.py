@@ -183,7 +183,8 @@ def make_certs(tmp: pathlib.Path):
          "-keyout", str(certs / "ca.key"), "-out", str(certs / "ca.crt"), "-subj", subj_ca,
          "-addext", "basicConstraints=critical,CA:TRUE",
          "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-         "-addext", "subjectKeyIdentifier=hash"]).check_returncode()
+         "-addext", "subjectKeyIdentifier=hash",
+         "-addext", "authorityKeyIdentifier=keyid:always"]).check_returncode()
     run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(certs / "srv.key"),
          "-out", str(certs / "srv.csr"), "-subj", subj_srv]).check_returncode()
     srv_ext = (
@@ -196,7 +197,7 @@ def make_certs(tmp: pathlib.Path):
         "authorityKeyIdentifier=keyid,issuer\n")
     run(["openssl", "x509", "-req", "-in", str(certs / "srv.csr"), "-CA", str(certs / "ca.crt"),
          "-CAkey", str(certs / "ca.key"), "-CAcreateserial", "-days", "2",
-         "-out", str(certs / "srv.crt"), "-extfile", "/dev/stdin"],
+         "-out", str(certs / "srv.crt"), "-extfile", "/dev/stdin", "-extensions", "v3"],
         input=srv_ext).check_returncode()
     return certs
 
