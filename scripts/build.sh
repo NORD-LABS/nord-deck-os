@@ -93,6 +93,12 @@ pacman-key --gpgdir "$keys" --init
 pacman-key --gpgdir "$keys" --populate archlinux omarchy cachyos
 if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
   pacman-key --gpgdir "$keys" --populate nord || true
+  # Robustness (2026-12-28): the host keyrings dir may lack nord.gpg/nord-trusted,
+  # leaving the release key untrusted and mkarchiso's pacstrap failing on the
+  # signed nord-local db. Import + locally sign the key explicitly.
+  pacman-key --gpgdir "$keys" --add "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" || true
+  nord_fpr="$(gpg --with-colons --show-keys "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
+  [[ -n "${nord_fpr}" ]] && pacman-key --gpgdir "$keys" --lsign-key "${nord_fpr}" || true
 fi
 
 # Sync the SIGNED [nord-local] repository into the ISO image. The staged copy
