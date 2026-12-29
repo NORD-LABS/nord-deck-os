@@ -302,6 +302,7 @@ curl -fsSL http://10.0.2.2:{web_port}/ota-test.crt -o /tmp/ota-test.crt || exit 
 curl -fsSL http://10.0.2.2:{web_port}/ota-test-key.asc -o /tmp/ota-test-key.asc || exit 1
 curl -fsSL http://10.0.2.2:{web_port}/nord-test.gpg -o /tmp/nord-test.gpg || exit 1
 curl -fsSL http://10.0.2.2:{web_port}/guest-update.conf -o /tmp/guest-update.conf || exit 1
+curl -fsSL http://10.0.2.2:{web_port}/nord-local-repo.tar -o /tmp/nord-local-repo.tar || exit 1
 python3 - <<'PY'
 import os, pty, select, sys, time
 pid, fd = pty.fork()
@@ -348,6 +349,11 @@ if [ "$RC" -eq 0 ]; then
   cp /tmp/nord-test.gpg /mnt/usr/share/pacman/keyrings/nord.gpg
   echo "{fingerprint}" > /mnt/root/ota-test-fpr
   cp /tmp/guest-update.conf /mnt/etc/nord/update.conf
+  # The shipped ISO carries an UNSIGNED nord-local db (build defect, fixed in
+  # scripts/build.sh). Repair the installed copy with the production-signed db
+  # from the source local-repo/ so pacman -U passes DatabaseRequired.
+  mkdir -p /mnt/opt/nord-local-repo
+  tar -xf /tmp/nord-local-repo.tar -C /mnt/opt/nord-local-repo
   echo "10.0.2.2 {GUEST_HOST}" >> /mnt/etc/hosts
   echo "CRUCIBLE-FIXTURE-INTACT" > /mnt/home/deck/crucible-fixture.txt
   chown 1000:1000 /mnt/home/deck/crucible-fixture.txt
@@ -405,6 +411,8 @@ def main():
         "max_snapshots=5\nrequire_signed_manifest=true\nauto_check=true\n")
     (tmp / "guest-update.conf").write_text(guest_update_conf)
     (tmp / "guest-driver").write_text(GUEST_DRIVER)
+    # Production-signed [nord-local] repo for the guest repair (see live script).
+    run(["tar", "-cf", str(tmp / "nord-local-repo.tar"), "-C", str(REPO / "local-repo"), "."]).check_returncode()
 
     # Plain HTTP server for the live-stage bootstrap (guest fetches 4 small files).
     class LiveHandler(http.server.SimpleHTTPRequestHandler):

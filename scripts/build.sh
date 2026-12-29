@@ -95,6 +95,21 @@ if [[ -f "${PROFILE}/airootfs/usr/share/pacman/keyrings/nord.gpg" ]]; then
   pacman-key --gpgdir "$keys" --populate nord || true
 fi
 
+# Sync the SIGNED [nord-local] repository into the ISO image. The staged copy
+# under profile/airootfs/opt/nord-local-repo is otherwise stale (Crucible III
+# found the shipped ISO carrying an unsigned nord-local.db while the installed
+# pacman.conf requires DatabaseRequired — pacman -U breaks on fresh installs).
+LOCAL_REPO_SRC="${REPO_DIR}/local-repo"
+LOCAL_REPO_DST="${PROFILE}/airootfs/opt/nord-local-repo"
+if [[ -d "${LOCAL_REPO_SRC}" ]]; then
+  mkdir -p "${LOCAL_REPO_DST}"
+  cp -a "${LOCAL_REPO_SRC}/." "${LOCAL_REPO_DST}/"
+fi
+if (( ! DEV_UNSIGNED )) && [[ ! -f "${LOCAL_REPO_DST}/nord-local.db.tar.zst.sig" ]]; then
+  echo "ERROR: staged nord-local repo lacks nord-local.db.tar.zst.sig (public build)." >&2
+  exit 1
+fi
+
 # Stage a self-contained offline repository for nord-install (with nord-offline.db.tar.zst)
 CACHE_SRC="${NORD_PKG_CACHE_SRC:-/var/cache/pacman/pkg}"
 CACHE_DST="${PROFILE}/airootfs/opt/pkg-cache"
