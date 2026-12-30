@@ -96,6 +96,7 @@ run_scenario "07"       "mount-exception"        0  300  python3 "${C4_DIR}/07-m
 run_scenario "10"       "held-mount"             1  1200 bash "${C4_DIR}/10-held-mount.sh"
 run_scenario "14"       "bind-mount"             1  1200 bash "${C4_DIR}/14-bind-mount.sh"
 run_scenario "15"       "symlink"                1  1200 bash "${C4_DIR}/15-symlink.sh"
+run_scenario "22"       "wrong-channel"          0  300  bash "${C4_DIR}/22-wrong-channel.sh"
 run_scenario "32"       "interrupted-rollback"   1  1800 bash "${C4_DIR}/32-interrupted-rollback.sh"
 run_scenario "40"       "sage-regression"        1  1800 bash "${C4_DIR}/test-sage-regression-btrfs.sh"
 run_scenario "mklibrary" "mklibrary-unit"        0  900  python3 "${C4_DIR}/test-mklibrary.py"
