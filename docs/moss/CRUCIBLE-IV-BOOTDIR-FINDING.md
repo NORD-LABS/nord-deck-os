@@ -1,6 +1,7 @@
 # CRUCIBLE IV — BOOTDIR FINDING (scenario 16)
 
-Status: **REAL DEFECT — OPEN** (test red by design, PHOENIX-SAFETY-MODEL M6:
+Status: **FIXED 2026-12-30** (phoenix `f0bc6e0`: typed pre-extraction BOOT_DIR validation — is_dir + symlink/containment guard — in `_execute_rollback_unlocked`; scenario 16 GREEN A+B. Test-harness note: the driver now tolerates a missing state.json because a correct early refusal raises before any set_state. Original finding kept for the record.)
+
 assertions are never weakened to go green).
 Found: 2026-12-30 by `tests/crucible4/16-wrong-dest.sh` (sandboxed).
 Component: `profile/airootfs/usr/local/bin/nord-updated`

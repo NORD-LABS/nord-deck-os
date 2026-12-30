@@ -44,7 +44,7 @@ ensure_container_image() {
   echo "run-all: building container image ${CONTAINER_IMG} (one-time)" >&2
   docker build -t "${CONTAINER_IMG}" - <<'EOF' >/dev/null 2>&1
 FROM archlinux:latest
-RUN pacman -Sy --noconfirm btrfs-progs util-linux zstd python git \
+RUN pacman -Sy --noconfirm btrfs-progs util-linux zstd python git dosfstools \
  && yes | pacman -Scc >/dev/null 2>&1 || true
 EOF
 }

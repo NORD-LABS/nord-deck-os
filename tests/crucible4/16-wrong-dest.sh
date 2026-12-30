@@ -101,8 +101,11 @@ except Exception as exc:  # noqa: BLE001 - record, not swallow
     out["type"] = type(exc).__name__
     out["message"] = str(exc)
 out["journal"] = g["read_tx_journal"]()
-st = json.loads((d / "state/state.json").read_text())
-out["state_status"] = st.get("status")
+# Tolerate a missing state.json: a correct pre-extraction refusal raises
+# BEFORE the daemon's first set_state in this process (older daemons had
+# already written ROLLING_BACK by the time they failed).
+sf = d / "state/state.json"
+out["state_status"] = json.loads(sf.read_text()).get("status") if sf.is_file() else None
 print(json.dumps(out))
 PYRB
 }

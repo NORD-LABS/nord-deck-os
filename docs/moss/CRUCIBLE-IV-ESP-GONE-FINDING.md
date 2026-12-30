@@ -1,6 +1,7 @@
 # CRUCIBLE IV — ESP-GONE FINDING (scenario 18)
 
-Status: **REAL DEFECT — OPEN** (test red by design, PHOENIX-SAFETY-MODEL M6:
+Status: **FIXED 2026-12-30** (phoenix `3e43438`+`f0bc6e0`: ESP must be actually MOUNTED — preflight check (before any journal) + second line in create_snapshot_and_esp_backup; scenario 18 GREEN control/A/B. Original finding kept for the record.)
+
 assertions are never weakened to go green).
 Found: 2026-12-30 by `tests/crucible4/18-esp-gone.sh` (container, real
 loopback Btrfs + tmpfs ESP).

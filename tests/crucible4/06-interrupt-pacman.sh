@@ -41,7 +41,7 @@ defect()       { printf 'DEFECT: %s\n' "$*" >&2; DEFECTS=$((DEFECTS + 1)); }
 inconclusive() { printf 'INCONCLUSIVE: %s\n' >&2 "$*"; exit 3; }
 
 [[ $EUID -eq 0 ]] || { echo "BLOCKED: needs root (loopback Btrfs mounts)"; exit 2; }
-for cmd in losetup mkfs.btrfs btrfs mount umount findmnt python3 tar zstd pacman pgrep sha256sum; do
+for cmd in losetup mkfs.btrfs mkfs.vfat btrfs mount umount findmnt python3 tar zstd pacman pgrep sha256sum; do
   command -v "$cmd" >/dev/null || { echo "BLOCKED: missing $cmd"; exit 2; }
 done
 for i in $(seq 0 15); do [[ -b "/dev/loop${i}" ]] || mknod "/dev/loop${i}" b 7 "${i}" 2>/dev/null || true; done
@@ -79,6 +79,12 @@ btrfs subvolume create "${CASE}/top/@home" >/dev/null
 btrfs subvolume create "${CASE}/top/@snapshots" >/dev/null
 umount "${CASE}/top"; rmdir "${CASE}/top"
 mkdir -p "${CASE}/root" "${CASE}/boot" "${CASE}/state/run"
+# Real vfat ESP mounted at boot/ (REQUIRED since the #18 fix: the daemon
+# refuses to back up an unmounted mountpoint dir).
+truncate -s 64M "${CASE}/esp.img"
+ESP_LOOP="$(losetup --find --show "${CASE}/esp.img")"
+mkfs.vfat "${ESP_LOOP}" >/dev/null
+mount "${ESP_LOOP}" "${CASE}/boot"
 mount -o subvol=/@ "${LOOP}" "${CASE}/root"
 mkdir -p "${CASE}/root/home" "${CASE}/root/.snapshots"
 mount -o subvol=/@home "${LOOP}" "${CASE}/root/home"
