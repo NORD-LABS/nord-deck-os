@@ -24,7 +24,9 @@ ok() { echo "  [PASS] $*"; PASS=$((PASS + 1)); }
 fail() { echo "  [FAIL] $*" >&2; exit 1; }
 
 echo "=== Project Aegis — 25-Scenario Adversarial Matrix ==="
-python3 -m py_compile "${DAEMON}" "${UPD}"
+# Syntax check WITHOUT writing bytecode: py_compile drops __pycache__ into
+# profile/airootfs (trips validate-profile.sh; found during Moss Phase 1).
+python3 -c "import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]" "${DAEMON}" "${UPD}"
 
 # Ephemeral GPG keys (trusted + untrusted rogue key)
 export GNUPGHOME="${TMP}/gnupg"
