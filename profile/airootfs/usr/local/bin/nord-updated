@@ -357,24 +357,16 @@ def check_interrupted_on_startup():
         )
         log_event("error", "interrupted_transaction_detected", tx)
     elif phase in PRE_MUTATION_PHASES:
-        # Safe auto-reconcile: nothing was snapshotted or installed. Clean the
-        # staged dir (daemon-owned, containment-verified), clear the journal.
-        tx_id = tx.get("tx_id", "")
-        try:
-            require_daemon_path(STAGING_DIR, STATE_DIR)
-            stage = STAGING_DIR / tx_id if tx_id else None
-            if stage is not None and stage.exists():
-                shutil.rmtree(stage)
-        except Exception as exc:
-            log_event("error", "staging_cleanup_failed", {"tx_id": tx_id, "error": str(exc)})
-        clear_tx_journal()
+        # Keep the journal: every interrupted transaction funnels through
+        # 'nord-update recover' (single reconciliation point), which performs
+        # the clean pre-mutation abort itself. Silently dropping the journal
+        # here would make recover blind again (Crucible IV #3).
         set_state(
-            "FAILED",
-            progress_pct=0,
-            interrupted_transaction=False,
-            last_error=f"Transaction {tx_id} interrupted at {phase} before any system mutation; staged downloads cleaned",
+            "RECOVERY_REQUIRED",
+            interrupted_transaction=True,
+            last_error=f"Transaction {tx.get('tx_id')} interrupted at {phase} before system mutation (run 'nord-update recover' to reconcile)",
         )
-        log_event("warn", "pre_mutation_transaction_aborted", tx)
+        log_event("warn", "interrupted_pre_mutation_detected", tx)
     elif phase == "REBOOT_REQUIRED":
         set_state("BOOT_PENDING", reboot_required=False)
 
