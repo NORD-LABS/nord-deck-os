@@ -1,24 +1,29 @@
 # MOSS SESSION RECOVERY — resume guide (update continuously)
 
-Last updated: 2026-12-30 23:20 EST by Hermes (kimi-k3).
+Last updated: 2026-12-30 23:45 EST by Hermes (kimi-k3).
 
 ## Current state
 
-- **Current branch:** `moss/crucible-iv` @ 1fe3edc (pushed).
+- **Current branch:** `moss/crucible-iv` @ 571e8ee (pushed).
 - **Branches (all pushed):**
-  - `moss/phoenix-sage-hotfix` @ cd91d5c — Codex fix + hotfix 0.4.0alpha2-1
-    + require_daemon_path symlink/containment guard (Crucible #15 defect fix).
+  - `moss/phoenix-sage-hotfix` @ eddccce — Codex fix + hotfix 0.4.0alpha2-1
+    + require_daemon_path (Crucible #15) + early journal (#3) + resumable
+    rollback swap (#32). 6 daemon defects found by Crucible IV, all fixed.
   - `moss/recovery` @ f2bf646 — Codex Phoenix field-recovery tooling.
-  - `moss/crucible-iv` @ 1fe3edc — scenario 40 + #7/#14/#15 green,
-    crucible OTA full PASS on 0.4.0alpha2-1 (logs/crucible-iv-ota-alpha2-r2.log).
+  - `moss/crucible-iv` @ 571e8ee — FULL MATRIX 9/9 PASS (run-all.sh:
+    03 04 07 10 14 15 32 40 + mklibrary); crucible OTA PASS r2+r3
+    (logs/crucible-iv-ota-alpha2-r2.log, -r3.log).
+  - `moss/recovery` @ 565a3c9 — Recovery 2.0 backend (audit 20 OK/4 FIXED,
+    engine hardened, 9/9 tests). PR #29.
+  - Draft PRs: #24 phoenix, #25 crucible-iv, #26 vault, #27 aurora-4,
+    #28 oled, #29 recovery.
   - `moss/nord-vault` @ 976c66c — Vault backend complete (unit 13/13,
     integration real restic PASS).
   - `moss/aurora-4` @ 1fe7307 — Moss design system (WCAG-verified palette).
   - `moss/oled-preparation` @ 679c54b — nord-hwcap + OLED doc (20/20 fixtures).
-- **Worktrees:** ~/nord-deck-os-wt/{vault,aurora,oled,phoenix} — one per
-  branch; main checkout tracks moss/crucible-iv.
-- **Phase:** 2 nearly done (remaining: #3,4,6,10,16,18,22,32,36-39).
-  Phase 3 backend done (UI/hook/remote TODO). Phases 7/12 started (docs+hwcap).
+- **Worktrees:** ~/nord-deck-os-wt/{vault,aurora,oled,phoenix,recovery,library}
+- **Phase:** 2 core DONE (matrix 9/9; remaining: #6,16,18,22,36-39 P1/P2).
+  Phases 3/4 backends done (UIs TODO). Phases 7/12 started. Next: 5/6/8.
 
 ## Completed (verified)
 
