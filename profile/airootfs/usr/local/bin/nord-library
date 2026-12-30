@@ -1,0 +1,935 @@
+#!/usr/bin/env python3
+"""nord-library — NØRD Library backend CLI (PROJECT MOSS Phase 5).
+
+Unified, STRICTLY READ-ONLY game-library inventory. Binding spec:
+docs/moss/NORD-LIBRARY.md. Safety policy: docs/moss/PHOENIX-SAFETY-MODEL.md.
+
+Hard rules honoured here:
+  * NO deletion, NO uninstall, NO cache cleaning, NO launching. The only
+    write in the whole tool is `last-scan.json` inside NORD_LIBRARY_STATE.
+  * Every open() is read-only; sqlite uses a read-only URI; subprocesses
+    (`flatpak list`, `nord-vault scan`) are read-only queries with timeouts.
+  * A source that is absent or errors is reported skipped/error — never
+    fabricated, never fatal to the rest of the inventory.
+  * Duplicates and broken shortcuts are REPORTED, never acted on.
+
+Environment overrides:
+  NORD_LIBRARY_FAKE_HOME  replace $HOME for ALL path resolution (tests)
+  NORD_LIBRARY_STATE      state dir, the ONLY writable location
+                          (default: $HOME/.local/share/nord/library)
+  NORD_LIBRARY_NO_VAULT   if set, skip nord-vault integration entirely
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "0.5.0alpha1"
+SCHEMA = 1
+
+TOOL_TIMEOUT_S = 15
+VAULT_TIMEOUT_S = 30
+
+
+class LibraryError(Exception):
+    """Operational failure — reported as JSON on stderr, exit 1."""
+
+
+# ---------------------------------------------------------------------------
+# Environment / path resolution
+# ---------------------------------------------------------------------------
+
+def home() -> Path:
+    fake = os.environ.get("NORD_LIBRARY_FAKE_HOME")
+    if fake:
+        return Path(fake).expanduser()
+    return Path.home()
+
+
+def state_dir() -> Path:
+    override = os.environ.get("NORD_LIBRARY_STATE")
+    if override:
+        return Path(override).expanduser()
+    return home() / ".local" / "share" / "nord" / "library"
+
+
+def steam_root() -> Path:
+    return home() / ".local" / "share" / "Steam"
+
+
+# ---------------------------------------------------------------------------
+# Measurement (same semantics as nord-vault: no symlink following)
+# ---------------------------------------------------------------------------
+
+def dir_size_bytes(p: Path) -> int:
+    """Size of a file or dir tree. Symlinks are never followed."""
+    try:
+        if p.is_symlink():
+            return 0
+        if p.is_file():
+            return p.lstat().st_size
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+            dirnames[:] = [d for d in dirnames
+                           if not (Path(dirpath) / d).is_symlink()]
+            for fn in filenames:
+                fp = Path(dirpath) / fn
+                try:
+                    if fp.is_symlink():
+                        continue
+                    total += fp.lstat().st_size
+                except OSError:
+                    continue
+        return total
+    except OSError:
+        return 0
+
+
+def read_text(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# Text VDF-ish parser (tolerant; libraryfolders.vdf + appmanifest_*.acf)
+# ---------------------------------------------------------------------------
+
+def parse_vdf_text(text: str) -> dict:
+    """Parse Valve's KeyValues text format into nested dicts.
+
+    Tolerant by design: quoted or bare tokens, duplicate keys collapse to
+    the last value, malformed lines are skipped honestly (the caller gets
+    whatever could be parsed; missing keys surface as null downstream).
+    """
+    tokens = re.findall(r'"((?:[^"\\]|\\.)*)"|([^\s"]+)', text)
+    seq = [a if a else b for a, b in tokens]
+    root: dict = {}
+    stack: list[dict] = [root]
+    i = 0
+    n = len(seq)
+    while i < n:
+        key = seq[i]
+        if key == "}":
+            if len(stack) > 1:
+                stack.pop()
+            i += 1
+            continue
+        if i + 1 < n and seq[i + 1] == "{":
+            child: dict = {}
+            stack[-1][key] = child
+            stack.append(child)
+            i += 2
+            continue
+        if i + 1 < n:
+            stack[-1][key] = seq[i + 1]
+            i += 2
+        else:
+            i += 1
+    return root
+
+
+def parse_acf(path: Path) -> dict:
+    text = read_text(path)
+    if not text:
+        return {}
+    data = parse_vdf_text(text)
+    app = data.get("AppState")
+    return app if isinstance(app, dict) else {}
+
+
+# ---------------------------------------------------------------------------
+# Binary VDF parser for shortcuts.vdf (documented fields only)
+# ---------------------------------------------------------------------------
+# Format: \x00 "shortcuts" \x00, then per-index dicts keyed "0","1",...,
+# closed by \x08 \x08. Record types: 0x00 dict, 0x01 cstring, 0x02 int32,
+# 0x07 uint64, 0x08 end-of-dict. Anything else is skipped honestly by
+# aborting that record — we never guess at unknown wire types.
+
+_BVDF_DOCUMENTED_STRINGS = (
+    "appname", "exe", "startdir", "icon", "shortcutpath", "launchoptions",
+)
+_BVDF_DOCUMENTED_INTS = (
+    "appid", "ishidden", "allowdesktopconfig", "allowoverlay",
+    "openvr", "devkit", "lastplaytime",
+)
+
+
+def _read_cstring(buf: bytes, pos: int):
+    end = buf.find(b"\x00", pos)
+    if end < 0:
+        return None, -1
+    return buf[pos:end].decode("utf-8", errors="replace"), end + 1
+
+
+def _bvdf_parse_dict(buf: bytes, pos: int, depth: int = 0):
+    """Parse one binary-VDF dict starting after its opening 0x00 marker.
+
+    Returns (dict, new_pos) or (None, -1) when the wire format can no
+    longer be trusted (unknown record type with unbounded length).
+    """
+    out: dict = {}
+    n = len(buf)
+    while pos < n:
+        rtype = buf[pos]
+        pos += 1
+        if rtype == 0x08:  # end of dict
+            return out, pos
+        key, pos = _read_cstring(buf, pos)
+        if key is None:
+            return None, -1
+        if rtype == 0x00:  # nested dict
+            child, pos = _bvdf_parse_dict(buf, pos, depth + 1)
+            if pos < 0:
+                return None, -1
+            out[key] = child
+        elif rtype == 0x01:  # cstring
+            val, pos = _read_cstring(buf, pos)
+            if val is None:
+                return None, -1
+            out[key] = val
+        elif rtype == 0x02:  # int32 LE
+            if pos + 4 > n:
+                return None, -1
+            out[key] = int.from_bytes(buf[pos:pos + 4], "little", signed=True)
+            pos += 4
+        elif rtype == 0x07:  # uint64 LE
+            if pos + 8 > n:
+                return None, -1
+            out[key] = int.from_bytes(buf[pos:pos + 8], "little")
+            pos += 8
+        else:
+            # Unknown record type: we do not know its length, so this file
+            # can no longer be parsed reliably. Bail out honestly.
+            return None, -1
+    return out, pos
+
+
+def parse_shortcuts_vdf(path: Path) -> list[dict]:
+    """Parse shortcuts.vdf -> list of shortcut dicts (documented fields only)."""
+    try:
+        buf = path.read_bytes()
+    except OSError:
+        return []
+    if not buf or buf[0] != 0x00:
+        return []
+    header, pos = _read_cstring(buf, 1)
+    if header != "shortcuts" or pos < 0:
+        return []
+    data, _ = _bvdf_parse_dict(buf, pos)
+    if not isinstance(data, dict):
+        return []
+    shortcuts = []
+    for key in sorted(data.keys()):
+        entry = data[key]
+        if not isinstance(entry, dict):
+            continue
+        rec: dict = {"index": key}
+        for k, v in entry.items():
+            lk = k.lower()
+            if lk in _BVDF_DOCUMENTED_STRINGS and isinstance(v, str):
+                rec[lk] = v
+            elif lk in _BVDF_DOCUMENTED_INTS and isinstance(v, int):
+                rec[lk] = v
+        shortcuts.append(rec)
+    return shortcuts
+
+
+# ---------------------------------------------------------------------------
+# Source scanners
+# ---------------------------------------------------------------------------
+
+def normalize_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+
+
+def _new_game(gid, name, source, platform, launcher):
+    return {
+        "id": gid,
+        "name": name,
+        "source": source,
+        "platform": platform,
+        "launcher": launcher,
+        "install_state": "missing",
+        "path": None,
+        "size_bytes": 0,
+        "proton_version": None,
+        "last_played": None,
+        "backup_state": "vault-unavailable",
+        "backup_detail": None,
+        "shadercache_size_bytes": None,
+        "compatdata_size_bytes": None,
+        "extra": {},
+    }
+
+
+def scan_steam() -> tuple[list[dict], dict]:
+    """Steam games + non-Steam shortcuts. Returns (games, source_info)."""
+    root = steam_root()
+    info = {"status": "skipped", "reason": "steam root not found",
+            "libraries": [], "total_bytes": 0}
+    steamapps_main = root / "steamapps"
+    if not steamapps_main.is_dir():
+        return [], info
+
+    libraries = [steamapps_main]
+    lf = parse_vdf_text(read_text(steamapps_main / "libraryfolders.vdf"))
+    folders = lf.get("libraryfolders")
+    if isinstance(folders, dict):
+        for key in sorted(folders.keys()):
+            if not key.isdigit():
+                continue
+            entry = folders[key]
+            if isinstance(entry, dict):
+                p = entry.get("path")
+                lib = Path(p) / "steamapps" if p else None
+            else:  # very old format: "1"  "D:\\SteamLibrary"
+                lib = Path(entry) / "steamapps" if isinstance(entry, str) else None
+            if lib and lib.is_dir() and lib != steamapps_main:
+                libraries.append(lib)
+
+    games: list[dict] = []
+    for lib in libraries:
+        lib_bytes = 0
+        for acf in sorted(lib.glob("appmanifest_*.acf")):
+            app = parse_acf(acf)
+            appid = app.get("appid") or acf.stem.split("_", 1)[1]
+            name = app.get("name") or f"app {appid}"
+            g = _new_game(f"steam:{appid}", name, "steam", "windows-proton", "steam")
+            installdir = app.get("installdir")
+            if installdir:
+                g["path"] = str(lib / "common" / installdir)
+            size = 0
+            if g["path"] and Path(g["path"]).is_dir():
+                g["install_state"] = "installed"
+                size = dir_size_bytes(Path(g["path"]))
+            sod = app.get("SizeOnDisk")
+            if not size and sod and str(sod).isdigit():
+                size = int(sod)  # manifest figure when dir is absent/empty
+            g["size_bytes"] = size
+            lp = app.get("LastPlayed")
+            if lp and str(lp).isdigit() and int(lp) > 0:
+                g["last_played"] = int(lp)
+            # Proton version: compatdata/<appid>/version when parseable.
+            compat = steamapps_main / "compatdata" / str(appid)
+            ver = read_text(compat / "version")
+            if ver:
+                g["proton_version"] = ver.splitlines()[0].strip() or None
+            g["compatdata_size_bytes"] = (
+                dir_size_bytes(compat) if compat.is_dir() else 0)
+            shader = steamapps_main / "shadercache" / str(appid)
+            g["shadercache_size_bytes"] = (
+                dir_size_bytes(shader) if shader.is_dir() else 0)
+            lib_bytes += size
+            games.append(g)
+        info["libraries"].append({"steamapps": str(lib),
+                                  "games_bytes": lib_bytes})
+        info["total_bytes"] += lib_bytes
+
+    # Non-Steam shortcuts (per Steam user).
+    broken = []
+    userdata = root / "userdata"
+    if userdata.is_dir():
+        for udir in sorted(userdata.iterdir()):
+            sc = udir / "config" / "shortcuts.vdf"
+            if not sc.is_file():
+                continue
+            for rec in parse_shortcuts_vdf(sc):
+                name = rec.get("appname")
+                if not name:
+                    continue
+                exe = rec.get("exe", "")
+                target = exe.strip().strip('"')
+                exists = bool(target) and Path(
+                    os.path.expandvars(target)).expanduser().exists()
+                g = _new_game(
+                    f"steam-shortcut:{udir.name}:{rec['index']}",
+                    name, "steam-shortcut", "shortcut", "steam")
+                g["install_state"] = "installed" if exists else "broken"
+                g["path"] = target or None
+                g["extra"] = {
+                    "steam_user": udir.name,
+                    "launch_options": rec.get("launchoptions", ""),
+                    "is_hidden": bool(rec.get("ishidden", 0)),
+                    "shortcut_appid": rec.get("appid"),
+                }
+                if rec.get("lastplaytime"):
+                    g["last_played"] = rec["lastplaytime"]
+                games.append(g)
+                if not exists:
+                    broken.append(g["id"])
+
+    info["status"] = "ok"
+    info["reason"] = None
+    info["broken_shortcuts"] = broken
+    return games, info
+
+
+def _heroic_installed(path: Path, store: str) -> list[dict]:
+    """Parse one Heroic installed.json (dict or list forms tolerated)."""
+    games = []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return games
+    if isinstance(raw, dict):
+        items = [{"app_name": k, **v} if isinstance(v, dict) else v
+                 for k, v in raw.items()]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return games
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        name = it.get("title") or it.get("appName") or it.get("app_name")
+        app_name = it.get("app_name") or it.get("appName") or name
+        if not name or not app_name:
+            continue
+        install = it.get("install_path") or it.get("installPath")
+        # Per-game config can override the install path.
+        cfg = (home() / ".config" / "heroic" / "GamesConfig"
+               / f"{app_name}.json")
+        if cfg.is_file():
+            try:
+                cj = json.loads(cfg.read_text(encoding="utf-8"))
+                override = (cj.get(app_name) or cj).get("install", {}) \
+                    .get("install_path")
+                if override:
+                    install = override
+            except (json.JSONDecodeError, OSError, AttributeError):
+                pass
+        g = _new_game(f"heroic:{app_name}", name, "heroic",
+                      it.get("platform") or store, "heroic")
+        g["path"] = install
+        if install and Path(install).is_dir():
+            g["install_state"] = "installed"
+            g["size_bytes"] = dir_size_bytes(Path(install))
+        games.append(g)
+    return games
+
+
+def scan_heroic() -> tuple[list[dict], dict]:
+    cfg = home() / ".config" / "heroic"
+    info = {"status": "skipped", "reason": "heroic config not found",
+            "total_bytes": 0}
+    if not cfg.is_dir():
+        return [], info
+    games: list[dict] = []
+    games += _heroic_installed(
+        cfg / "legendaryConfig" / "legendary" / "installed.json", "epic")
+    games += _heroic_installed(cfg / "gog_store" / "installed.json", "gog")
+    info["status"] = "ok"
+    info["reason"] = None
+    info["total_bytes"] = sum(g["size_bytes"] for g in games)
+    return games, info
+
+
+def scan_lutris() -> tuple[list[dict], dict]:
+    db = home() / ".local" / "share" / "lutris" / "pga.db"
+    info = {"status": "skipped", "reason": "pga.db not found",
+            "total_bytes": 0}
+    if not db.is_file():
+        return [], info
+    games: list[dict] = []
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT slug, name, runner, platform, directory, installed,"
+                " lastplayed FROM games").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        info["status"] = "error"
+        info["reason"] = f"sqlite: {exc}"
+        return [], info
+    for slug, name, runner, platform, directory, installed, lastplayed in rows:
+        g = _new_game(f"lutris:{slug}", name or slug, "lutris",
+                      platform or runner or "unknown", "lutris")
+        g["path"] = directory
+        if installed and directory and Path(directory).is_dir():
+            g["install_state"] = "installed"
+            g["size_bytes"] = dir_size_bytes(Path(directory))
+        elif installed:
+            g["install_state"] = "missing"
+        else:
+            g["install_state"] = "missing"
+        if lastplayed:
+            try:
+                g["last_played"] = int(lastplayed)
+            except (TypeError, ValueError):
+                pass
+        games.append(g)
+    info["status"] = "ok"
+    info["reason"] = None
+    info["total_bytes"] = sum(g["size_bytes"] for g in games)
+    return games, info
+
+
+def scan_wine() -> tuple[list[dict], dict]:
+    """Wine prefixes (prefix-level entries, not games)."""
+    info = {"status": "skipped", "reason": "no wine prefixes found",
+            "total_bytes": 0}
+    prefixes = []
+    default = home() / ".wine"
+    if default.is_dir():
+        prefixes.append(("default", default))
+    games_root = home() / "Games"
+    if games_root.is_dir():
+        for pfx in sorted(games_root.glob("*/pfx")):
+            if pfx.is_dir():
+                prefixes.append((pfx.parent.name, pfx))
+    games: list[dict] = []
+    for name, pfx in prefixes:
+        g = _new_game(f"wine:{name}", f"Wine prefix: {name}", "wine",
+                      "wine", "wine")
+        g["path"] = str(pfx)
+        g["install_state"] = "installed"
+        g["size_bytes"] = dir_size_bytes(pfx)
+        games.append(g)
+    if games:
+        info["status"] = "ok"
+        info["reason"] = None
+        info["total_bytes"] = sum(g["size_bytes"] for g in games)
+    return games, info
+
+
+# Game/emulator-classified flatpak app ids (prefix match, lowercase).
+_FLATPAK_GAME_PREFIXES = (
+    "org.emu", "org.dolphinemu", "org.ppsspp", "net.retrodeck",
+    "org.libretro", "io.mgba", "org.duckstation", "net.pcsx2",
+    "org.flycast",
+)
+
+_FLATPAK_GAME_EXACT = {
+    "com.valvesoftware.steam", "com.heroicgameslauncher.hgl",
+    "net.lutris.lutris", "net.davidotek.pupgui2",
+}
+
+
+def _flatpak_is_game(appid: str) -> bool:
+    a = (appid or "").lower()
+    if a in _FLATPAK_GAME_EXACT:
+        return True
+    return any(a.startswith(p) for p in _FLATPAK_GAME_PREFIXES)
+
+
+def scan_flatpak() -> tuple[list[dict], dict]:
+    info = {"status": "skipped", "reason": "flatpak not available",
+            "apps_total": 0, "total_bytes": 0}
+    exe = shutil.which("flatpak")
+    if not exe:
+        return [], info
+    try:
+        proc = subprocess.run(
+            [exe, "list", "--app",
+             "--columns=name,application,size,installation"],
+            capture_output=True, text=True, timeout=TOOL_TIMEOUT_S,
+            check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], info
+    if proc.returncode != 0:
+        info["status"] = "error"
+        info["reason"] = (proc.stderr or "flatpak list failed").strip()
+        return [], info
+    games: list[dict] = []
+    total = 0
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        name, appid = parts[0], parts[1]
+        info["apps_total"] += 1
+        if not _flatpak_is_game(appid):
+            continue
+        g = _new_game(f"flatpak:{appid}", name or appid, "flatpak",
+                      "flatpak", "flatpak")
+        g["install_state"] = "installed"
+        size_raw = parts[2] if len(parts) > 2 else ""
+        var_dir = home() / ".var" / "app" / appid
+        g["size_bytes"] = dir_size_bytes(var_dir) if var_dir.is_dir() else 0
+        g["extra"] = {"reported_size": size_raw.strip() or None,
+                      "installation": parts[3].strip() if len(parts) > 3
+                      else None}
+        total += g["size_bytes"]
+        games.append(g)
+    info["status"] = "ok"
+    info["reason"] = None
+    info["total_bytes"] = total
+    return games, info
+
+
+def scan_native(claimed_paths: set[str]) -> tuple[list[dict], dict]:
+    """Unclaimed top-level dirs under ~/Games (heuristic native installs)."""
+    games_root = home() / "Games"
+    info = {"status": "skipped", "reason": "~/Games not found",
+            "total_bytes": 0}
+    if not games_root.is_dir():
+        return [], info
+    games: list[dict] = []
+    for d in sorted(games_root.iterdir()):
+        if not d.is_dir() or d.is_symlink():
+            continue
+        # Skip dirs that contain (or are) installs claimed by other
+        # sources — e.g. ~/Games/Heroic holds Heroic installs.
+        prefix = str(d) + "/"
+        if str(d) in claimed_paths or any(
+                p.startswith(prefix) for p in claimed_paths):
+            continue
+        if (d / "pfx").is_dir():
+            continue  # wine prefix, handled by the wine source
+        g = _new_game(f"native:{d.name}", d.name, "native", "native",
+                      "native")
+        g["path"] = str(d)
+        g["install_state"] = "installed"
+        g["size_bytes"] = dir_size_bytes(d)
+        games.append(g)
+    info["status"] = "ok"
+    info["reason"] = None
+    info["total_bytes"] = sum(g["size_bytes"] for g in games)
+    return games, info
+
+
+# ---------------------------------------------------------------------------
+# Vault integration (backup-awareness; graceful when absent)
+# ---------------------------------------------------------------------------
+
+def vault_coverage(games: list[dict]) -> dict:
+    """Match games against nord-vault scan categories. Never fatal."""
+    info = {"status": "vault-unavailable", "reason": None,
+            "latest_snapshot": None}
+    if os.environ.get("NORD_LIBRARY_NO_VAULT"):
+        info["reason"] = "disabled via NORD_LIBRARY_NO_VAULT"
+        return info
+    exe = shutil.which("nord-vault")
+    if not exe:
+        info["reason"] = "nord-vault not on PATH"
+        return info
+    env = dict(os.environ)
+    fake = os.environ.get("NORD_LIBRARY_FAKE_HOME")
+    if fake:
+        env["NORD_VAULT_FAKE_HOME"] = fake
+    try:
+        proc = subprocess.run([exe, "scan"], capture_output=True, text=True,
+                              timeout=VAULT_TIMEOUT_S, check=False, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        info["reason"] = f"nord-vault scan failed: {exc}"
+        return info
+    if proc.returncode != 0:
+        info["reason"] = (proc.stderr or "nord-vault scan error").strip()
+        return info
+    try:
+        scan = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        info["reason"] = "nord-vault scan returned non-JSON"
+        return info
+    cats = scan.get("categories") or {}
+    coverage = []  # (category_name, path)
+    for cname, cat in cats.items():
+        if not isinstance(cat, dict) or not cat.get("present"):
+            continue
+        for p in cat.get("paths") or []:
+            coverage.append((cname, p))
+    for g in games:
+        gpath = g.get("path")
+        state, detail = "not-covered", None
+        if gpath:
+            for cname, cpath in coverage:
+                if gpath == cpath or gpath.startswith(cpath.rstrip("/") + "/"):
+                    state, detail = "vault-candidate", cname
+                    break
+        # Steam compatdata/shadercache coverage is path-based too.
+        if state == "not-covered" and g["source"] == "steam":
+            compat = steam_root() / "steamapps" / "compatdata"
+            for cname, cpath in coverage:
+                if str(compat).startswith(cpath.rstrip("/") + "/") \
+                        or str(compat) == cpath:
+                    state, detail = "vault-candidate", cname
+                    break
+        g["backup_state"] = state
+        g["backup_detail"] = detail
+    info["status"] = "ok"
+    info["vault_version"] = scan.get("version")
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Inventory assembly
+# ---------------------------------------------------------------------------
+
+SCANNERS = {
+    "steam": scan_steam,
+    "heroic": scan_heroic,
+    "lutris": scan_lutris,
+    "wine": scan_wine,
+    "flatpak": scan_flatpak,
+}
+
+
+def build_inventory() -> dict:
+    games: list[dict] = []
+    sources: dict[str, dict] = {}
+    for name, fn in SCANNERS.items():
+        try:
+            gs, info = fn()
+        except Exception as exc:  # a broken source must not kill the scan
+            gs, info = [], {"status": "error", "reason": str(exc),
+                            "total_bytes": 0}
+        games.extend(gs)
+        sources[name] = info
+
+    claimed = {g["path"] for g in games if g.get("path")}
+    gs, info = scan_native(claimed)
+    games.extend(gs)
+    sources["native"] = info
+
+    sources["nord_vault"] = vault_coverage(games)
+
+    games.sort(key=lambda g: (normalize_name(g["name"]), g["id"]))
+    dups = find_duplicates(games)
+    broken = [g["id"] for g in games
+              if g["source"] == "steam-shortcut"
+              and g["install_state"] == "broken"]
+    return {
+        "tool": "nord-library",
+        "version": VERSION,
+        "schema": SCHEMA,
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "home": str(home()),
+        "counts": {
+            "games": len(games),
+            "installed": sum(1 for g in games
+                             if g["install_state"] == "installed"),
+            "broken_shortcuts": len(broken),
+            "duplicate_groups": len(dups),
+        },
+        "sources": sources,
+        "duplicates": dups,
+        "broken_shortcuts": broken,
+        "games": games,
+        "safety_note": "Read-only inventory. No uninstall, no cache "
+                       "cleaning, no launching. Duplicates are reported, "
+                       "never acted on.",
+    }
+
+
+def find_duplicates(games: list[dict]) -> list[dict]:
+    """Same normalized name in 2+ DIFFERENT sources. Report only."""
+    by_name: dict[str, list[dict]] = {}
+    for g in games:
+        if g["source"] in ("wine",):  # prefixes are not games
+            continue
+        key = normalize_name(g["name"])
+        if key:
+            by_name.setdefault(key, []).append(g)
+    dups = []
+    for key, gs in sorted(by_name.items()):
+        srcs = {g["source"] for g in gs}
+        if len(gs) > 1 and len(srcs) > 1:
+            dups.append({
+                "normalized_name": key,
+                "name": gs[0]["name"],
+                "ids": [g["id"] for g in gs],
+                "sources": sorted(srcs),
+                "combined_size_bytes": sum(g["size_bytes"] for g in gs),
+                "note": "Duplicate install across sources. Report only — "
+                        "no action is ever taken by nord-library.",
+            })
+    return dups
+
+
+# ---------------------------------------------------------------------------
+# Filtering / sorting (client-side convenience, per spec)
+# ---------------------------------------------------------------------------
+
+def apply_filters(games: list[dict], args) -> list[dict]:
+    out = games
+    if getattr(args, "source", None):
+        out = [g for g in out if g["source"] == args.source]
+    if getattr(args, "platform", None):
+        out = [g for g in out if g["platform"] == args.platform]
+    if getattr(args, "name", None):
+        needle = args.name.lower()
+        out = [g for g in out if needle in g["name"].lower()]
+    sort = getattr(args, "sort", None) or "name"
+    if sort == "size":
+        out = sorted(out, key=lambda g: g["size_bytes"], reverse=True)
+    elif sort == "last_played":
+        out = sorted(out, key=lambda g: g["last_played"] or 0, reverse=True)
+    else:
+        out = sorted(out, key=lambda g: normalize_name(g["name"]))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+CSV_COLUMNS = [
+    "id", "name", "source", "platform", "launcher", "install_state",
+    "path", "size_bytes", "proton_version", "last_played", "backup_state",
+    "shadercache_size_bytes", "compatdata_size_bytes",
+]
+
+
+def emit(data, pretty: bool) -> None:
+    if pretty:
+        print(json.dumps(data, indent=2, sort_keys=True))
+    else:
+        print(json.dumps(data, indent=None, sort_keys=True))
+
+
+def emit_csv(games: list[dict]) -> None:
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=CSV_COLUMNS,
+                       extrasaction="ignore")
+    w.writeheader()
+    for g in games:
+        row = dict(g)
+        for col in CSV_COLUMNS:
+            if row.get(col) is None:
+                row[col] = ""
+        w.writerow(row)
+    sys.stdout.write(buf.getvalue())
+
+
+def persist_scan(inv: dict) -> str:
+    """The ONLY write in the tool: last-scan.json inside the state dir."""
+    try:
+        sd = state_dir()
+        sd.mkdir(parents=True, exist_ok=True)
+        p = sd / "last-scan.json"
+        p.write_text(json.dumps(inv, indent=2, sort_keys=True),
+                     encoding="utf-8")
+        return str(p)
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+def cmd_scan(args) -> dict:
+    inv = build_inventory()
+    inv["games"] = apply_filters(inv["games"], args)
+    cached = persist_scan(inv)
+    if cached:
+        inv["cached_at"] = cached
+    return inv
+
+
+def cmd_export(args) -> int:
+    inv = build_inventory()
+    games = apply_filters(inv["games"], args)
+    if args.format == "csv":
+        emit_csv(games)
+    else:
+        emit({"tool": "nord-library", "version": VERSION, "schema": SCHEMA,
+              "count": len(games), "games": games}, args.pretty)
+    return 0
+
+
+def cmd_duplicates(args) -> dict:
+    inv = build_inventory()
+    return {"tool": "nord-library", "version": VERSION,
+            "duplicates": inv["duplicates"],
+            "note": "Report only. nord-library never acts on duplicates."}
+
+
+def cmd_broken(args) -> dict:
+    inv = build_inventory()
+    broken_games = [g for g in inv["games"]
+                    if g["id"] in set(inv["broken_shortcuts"])]
+    return {"tool": "nord-library", "version": VERSION,
+            "broken_shortcuts": broken_games,
+            "note": "Report only. Fix or remove shortcuts in Steam; "
+                    "nord-library never mutates shortcuts.vdf."}
+
+
+def cmd_game(args) -> dict:
+    inv = build_inventory()
+    for g in inv["games"]:
+        if g["id"] == args.game_id:
+            detail = dict(g)
+            # Attach duplicate context when relevant.
+            for d in inv["duplicates"]:
+                if g["id"] in d["ids"]:
+                    detail["duplicate_group"] = d
+            return detail
+    raise LibraryError(f"no game with id '{args.game_id}'")
+
+
+# ---------------------------------------------------------------------------
+# Parser / main
+# ---------------------------------------------------------------------------
+
+def add_filter_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--source", help="filter by source (steam, heroic, ...)")
+    p.add_argument("--platform", help="filter by platform")
+    p.add_argument("--name", help="case-insensitive name substring")
+    p.add_argument("--sort", choices=["name", "size", "last_played"],
+                   default="name")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nord-library",
+        description="Read-only unified game-library inventory "
+                    "(PROJECT MOSS Phase 5)")
+    parser.add_argument("--pretty", action="store_true",
+                        help="human-readable indented JSON")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_scan = sub.add_parser("scan", help="unified inventory (JSON)")
+    add_filter_args(p_scan)
+
+    p_export = sub.add_parser("export", help="inventory export to stdout")
+    p_export.add_argument("--format", choices=["csv", "json"],
+                          default="json")
+    add_filter_args(p_export)
+
+    sub.add_parser("duplicates", help="cross-source duplicate report")
+    sub.add_parser("broken-shortcuts",
+                   help="shortcuts whose target is missing on disk")
+
+    p_game = sub.add_parser("game", help="per-game detail")
+    p_game.add_argument("game_id")
+
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "scan":
+            emit(cmd_scan(args), args.pretty)
+        elif args.command == "export":
+            return cmd_export(args)
+        elif args.command == "duplicates":
+            emit(cmd_duplicates(args), args.pretty)
+        elif args.command == "broken-shortcuts":
+            emit(cmd_broken(args), args.pretty)
+        elif args.command == "game":
+            emit(cmd_game(args), args.pretty)
+    except LibraryError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
