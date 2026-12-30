@@ -12,7 +12,7 @@
 #     verify baseline version + fixtures.
 #  4. Publish a signed Manifest V2 (test key) for the Sage set on a local HTTP
 #     repo; run REAL nord-updated apply (pacman -U, Btrfs snapshot, ESP backup).
-#  5. Assert: all 7 packages at 0.4.0alpha1-2; version metadata advanced to
+#  5. Assert: all 7 packages at ${SAGE_VER}; version metadata advanced to
 #     0.4.0-alpha.1/Sage; user channel conf PRESERVED (F1); fixtures intact;
 #     same-boot health check REFUSES completion.
 #  6. UEFI BOOT #2: new boot_id, Sage version visible, health check COMPLETED.
@@ -25,6 +25,16 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASELINE_COMMIT="${1:-a631160}"   # v0.3.0-alpha.1 release docs commit on main
+
+# MOSS CHANGE (2026-12-30): expected Sage-set version is derived from the
+# PKGBUILD (single source of truth) instead of a hardcoded literal, so the
+# crucible validates whatever uniform set HEAD carries (Sage ${SAGE_VER},
+# hotfix 0.4.0alpha2-1, ...). Assertions are unchanged in strength.
+SAGE_VER="$(bash -c "source '${REPO_DIR}/packages/nord-update/PKGBUILD' >/dev/null 2>&1; printf '%s-%s' "\${pkgver}" "\${pkgrel}"")"
+[[ -n "${SAGE_VER}" && "${SAGE_VER}" != "-" ]] || { echo "BLOCKED: cannot derive SAGE_VER from PKGBUILD"; exit 2; }
+echo "crucible: expecting Sage set version ${SAGE_VER}"
+# Pretty form (0.4.0alpha2 -> 0.4.0-alpha.2) for manifest/health-check strings.
+SAGE_PRETTY="$(sed -E 's/([0-9])alpha([0-9]+)$/\1-alpha.\2/' <<<"${SAGE_VER%%-*}")"
 
 blocked() { printf 'BLOCKED: %s\n' "$*" >&2; exit 2; }
 fail()    { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -378,15 +388,16 @@ for _ in $(seq 1 30); do [[ -s "${PORT_FILE}" ]] && break; sleep 0.1; done
 PORT="$(cat "${PORT_FILE}")"
 
 COMMIT_HEX="$(git -C "${REPO_DIR}" rev-parse HEAD)"
-python3 - "${TMP}/web" "http://127.0.0.1:${PORT}" "${COMMIT_HEX}" <<'PY'
+python3 - "${TMP}/web" "http://127.0.0.1:${PORT}" "${COMMIT_HEX}" "${SAGE_PRETTY}" "${SAGE_VER}" <<'PY'
 import datetime, hashlib, json, pathlib, sys
 web, base, commit_hex = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+SAGE_PRETTY, SAGE_VER = sys.argv[4], sys.argv[5]
 repo = web / "repo/nightly/x86_64"
 now = datetime.datetime.now(datetime.timezone.utc)
 items = []
 for p in sorted(repo.glob("*.pkg.tar.zst")):
     items.append({
-        "name": p.name, "version": "0.4.0-alpha.1",
+        "name": p.name, "version": SAGE_PRETTY,
         "size_bytes": p.stat().st_size,
         "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
         "url": f"{base}/repo/nightly/x86_64/{p.name}",
@@ -396,9 +407,9 @@ for p in sorted(repo.glob("*.pkg.tar.zst")):
 def make_manifest(pkgs, label):
     return {
         "schema_version": 2,
-        "release_id": "nord-nightly-0.4.0-alpha.1-2" + ("-bridge" if label == "bridge" else ""),
+        "release_id": f"nord-nightly-{SAGE_PRETTY}-" + SAGE_VER.split("-")[-1] + ("-bridge" if label == "bridge" else ""),
         "release_seq": 2,
-        "version": "0.4.0-alpha.1",
+        "version": SAGE_PRETTY,
         "channel": "nightly",
         "architecture": "x86_64",
         "commit": commit_hex,
@@ -408,7 +419,7 @@ def make_manifest(pkgs, label):
         "signed": True,
         "requires_reboot": True,
         "packages": pkgs,
-        "changelog": [f"NØRD DECK OS 0.4.0-alpha.1 Sage — two-stage bootstrap ({label})"],
+        "changelog": [f"NØRD DECK OS {SAGE_PRETTY} Sage — two-stage bootstrap ({label})"],
     }
 
 bridge = [p for p in items if p["name"].startswith(("nord-update-", "nord-deck-os-release-"))]
@@ -460,11 +471,11 @@ start_daemon() {
 # The old daemon can only install the bridge (nord-update + nord-deck-os-release,
 # both already packaged in v0.3 — zero conflicts; os-release advances with them).
 start_daemon "${BOOT_ID_1}" "${DAEMON_A}"
-"${CLI_A}" apply --force-battery --json 2>&1 | tee "${TMP}/apply-a.out" | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null \
-  || { echo "stage A apply output:" >&2; cat "${TMP}/apply-a.out" >&2; fail "stage A apply did not reach REBOOT_REQUIRED at 0.4.0-alpha.1"; }
+"${CLI_A}" apply --force-battery --json 2>&1 | tee "${TMP}/apply-a.out" | jq -e --arg v "${SAGE_PRETTY}" '.state.status == "REBOOT_REQUIRED" and .state.current_version == $v' >/dev/null \
+  || { echo "stage A apply output:" >&2; cat "${TMP}/apply-a.out" >&2; fail "stage A apply did not reach REBOOT_REQUIRED at ${SAGE_PRETTY}"; }
 for p in nord-update nord-deck-os-release; do
-  pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -q '0.4.0alpha1-2' \
-    || fail "stage A: ${p} not upgraded to 0.4.0alpha1-2"
+  pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -qF "${SAGE_VER}" \
+    || fail "stage A: ${p} not upgraded to ${SAGE_VER}"
 done
 for p in nord-aurora nord-core nord-keyring nord-recovery nord-velocity; do
   pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q "${p}" 2>/dev/null | grep -q '0.3.0alpha1-1' \
@@ -479,7 +490,7 @@ stop_daemon
 echo "KERNEL-VERSION-B" > "${TMP}/mnt/boot/vmlinuz-marker"
 
 BOOT_ID_2=""
-boot_uefi_disk "boot2-bridge" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_2
+boot_uefi_disk "boot2-bridge" "${SAGE_PRETTY}" "KERNEL-VERSION-B" BOOT_ID_2
 [[ "${BOOT_ID_2}" != "${BOOT_ID_1}" ]] || fail "boot #2 did not produce a new boot_id"
 echo "  [PASS] UEFI BOOT #2: bridge active post-reboot, boot_id=${BOOT_ID_2}"
 
@@ -496,9 +507,9 @@ grep -q '"bootstrap_stage": "bridge"' "${TMP}/mnt/etc/nord/os-release.json" \
 echo "  [PASS] bridge health check COMPLETED; new daemon running from installed system; transitional state reported"
 
 # --- 8. STAGE B — full Sage via the new daemon (adoption path) -------------------
-"${CLI_B}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED" and .state.current_version == "0.4.0-alpha.1"' >/dev/null
-INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
-[[ "${INSTALLED_B}" -eq 7 ]] || fail "stage B: ${INSTALLED_B}/7 packages at 0.4.0alpha1-2"
+"${CLI_B}" apply --force-battery --json | jq -e --arg v "${SAGE_PRETTY}" '.state.status == "REBOOT_REQUIRED" and .state.current_version == $v' >/dev/null
+INSTALLED_B="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -cF "${SAGE_VER}" || true)"
+[[ "${INSTALLED_B}" -eq 7 ]] || fail "stage B: ${INSTALLED_B}/7 packages at ${SAGE_VER}"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "F1 REGRESSION: user channel conf clobbered by OTA!"
 # F2: unowned ISO files were ADOPTED by the new daemon (no --overwrite)
 for f in nord-gaming-session nord-session-select steamos-session-select; do
@@ -521,7 +532,7 @@ echo "  [PASS] STAGE B: full Sage installed by new daemon (7/7), adoption applie
 stop_daemon
 
 BOOT_ID_3=""
-boot_uefi_disk "boot3-sage" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_3
+boot_uefi_disk "boot3-sage" "${SAGE_PRETTY}" "KERNEL-VERSION-B" BOOT_ID_3
 [[ "${BOOT_ID_3}" != "${BOOT_ID_2}" ]] || fail "boot #3 did not produce a new boot_id"
 start_daemon "${BOOT_ID_3}" "${DAEMON_B}"
 "${CLI_B}" health-check --json | jq -e '.healthy == true and .reboot_confirmed == true' >/dev/null
@@ -538,10 +549,10 @@ SNAP_ID="$("${CLI_B}" snapshots --json | jq -r '.[0].id')"
 stop_daemon
 
 BOOT_ID_4=""
-boot_uefi_disk "boot4-bridged" "0.4.0-alpha.1" "KERNEL-VERSION-B" BOOT_ID_4
+boot_uefi_disk "boot4-bridged" "${SAGE_PRETTY}" "KERNEL-VERSION-B" BOOT_ID_4
 [[ "${BOOT_ID_4}" != "${BOOT_ID_3}" ]] || fail "boot #4 did not produce a new boot_id"
 # Rolled back to the pre-stage-B snapshot: bridge state again
-pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-update 2>/dev/null | grep -q '0.4.0alpha1-2' \
+pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-update 2>/dev/null | grep -qF "${SAGE_VER}" \
   || fail "rollback: nord-update not back at bridge version"
 pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q nord-core 2>/dev/null | grep -q '0.3.0alpha1-1' \
   || fail "rollback: nord-core not back at baseline version"
@@ -551,11 +562,11 @@ echo "  [PASS] UEFI BOOT #4: rollback to bridged state verified, boot_id=${BOOT_
 # Re-apply the full route after rollback (upgrade route works again)
 start_daemon "${BOOT_ID_4}" "${DAEMON_B}"
 "${CLI_B}" apply --force-battery --json | jq -e '.state.status == "REBOOT_REQUIRED"' >/dev/null
-INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -c '0.4.0alpha1-2' || true)"
-[[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at 0.4.0alpha1-2"
+INSTALLED_B2="$(pacman --root "${TMP}/mnt" --dbpath "${TMP}/mnt/var/lib/pacman" -Q 2>/dev/null | grep -cF "${SAGE_VER}" || true)"
+[[ "${INSTALLED_B2}" -eq 7 ]] || fail "re-apply: ${INSTALLED_B2}/7 packages at ${SAGE_VER}"
 grep -q '\[nord-beta\]' "${TMP}/mnt/etc/pacman.d/nord-channel.conf" || fail "channel conf clobbered on re-apply"
 grep -q "CRUCIBLE-USER-SAVEGAME-INTACT" "${TMP}/mnt/home/deck/crucible-save.dat" || fail "save lost on re-apply"
 stop_daemon
-echo "  [PASS] full route re-applied after rollback: 7/7 at 0.4.0alpha1-2, channel + fixtures intact"
+echo "  [PASS] full route re-applied after rollback: 7/7 at ${SAGE_VER}, channel + fixtures intact"
 
 echo "=== Sage Crucible II (real baseline -> OTA -> rollback -> re-apply, zero mocks) PASSED ==="
