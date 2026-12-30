@@ -2,7 +2,7 @@
 
 States: TODO · IN_PROGRESS · IMPLEMENTED · TESTED_VM · TESTED_HARDWARE ·
 BLOCKED · DEFERRED. Hardware tasks are never marked verified by simulation.
-Last updated: 2026-12-30 (Hermes).
+Last updated: 2026-12-30 23:00 EST (Hermes).
 
 | ID | Task | State | Evidence |
 |----|------|-------|----------|
@@ -18,9 +18,9 @@ Last updated: 2026-12-30 (Hermes).
 | P2-1 | Crucible IV plan (40 scenarios) | IMPLEMENTED | docs/moss/CRUCIBLE-IV-PLAN.md |
 | P2-2 | Scenario 40: exact Sage regression, real Btrfs | TESTED_VM | tests/crucible4/test-sage-regression-btrfs.sh — A: reproduced, B: blocked, C: topology battery (container, real mounts) |
 | P2-3 | mklibrary.py synthetic 500 GiB-logical library | IMPLEMENTED | tests/crucible4/mklibrary.py, 4/4 unit tests |
-| P2-4 | New matrix tests (#3,4,6,7,10,14,15,16,18,22,32,36,37,38,39) | IN_PROGRESS | plan written; #7/#10 partially covered by scenario 40 harness |
+| P2-4 | New matrix tests (#3,4,6,7,10,14,15,16,18,22,32,36,37,38,39) | IN_PROGRESS | #7 #14 #15 TESTED_VM (container real-mount); #15 found+fixed a REAL symlink defect (phoenix cd91d5c); rest TODO |
 | P2-5 | 500 GiB full-scale run | TODO | needs dedicated sparse image run (~time-boxed) |
-| P2-6 | Full VM OTA cycle on hotfix set (crucible-ota rerun) | TODO | TCG ~15 min/run |
+| P2-6 | Full VM OTA cycle on hotfix set (crucible-ota rerun) | TESTED_VM | logs/crucible-iv-ota-alpha2-r2.log — 12 PASS stages, baseline->bridge->OTA->4 UEFI boots->rollback->re-apply, fixtures intact |
 | P3-1 | NØRD Vault | TODO | |
 | P4-1 | NØRD Recovery 2.0 (extend nord-recovery, GUI wizard) | TODO | Codex phoenix tooling preserved on moss/recovery |
 | P5-1 | NØRD Library | TODO | |
@@ -30,7 +30,7 @@ Last updated: 2026-12-30 (Hermes).
 | P9-1 | Velocity IV | TODO | |
 | P10-1 | Couch 2.0 | TODO | |
 | P11-1 | NØRD Field (optional module) | TODO | untracked nord-field/proto exists in worktree (other workstream — do not adopt blindly) |
-| P12-1 | OLED preparation | TODO | |
+| P12-1 | OLED preparation | IMPLEMENTED | moss/oled-preparation: nord-hwcap read-only layer + 20/20 fixture tests + OLED-COMPATIBILITY.md (25 FACT / 12 UNKNOWN, zero OLED claims) |
 | P13-1 | Packaging nord-vault/library/remote/studio/field | TODO | |
 | P14-1 | Platform API evaluation | TODO | |
 | P15-1 | Moss experimental ISO (local only) | TODO | gate: P0/P1 complete |
