@@ -15,6 +15,7 @@ Implements:
 - Strict production isolation: test hooks ONLY active when launched with --test-sandbox
   (never passed by systemd unit nord-updated.service)
 """
+import contextlib
 import datetime
 import fcntl
 import grp
@@ -438,61 +439,31 @@ def _btrfs_root_device():
 
 
 def ensure_snapshots_topology():
-    """Sage field fix: guarantee SNAP_DIR is the dedicated @snapshots subvolume.
+    """Never migrate live subvolumes during an update."""
+    for path, expected in ((ROOT_DIR, "/@"), (ROOT_DIR / "home", "/@home"),
+                           (SNAP_DIR, "/@snapshots")):
+        result = run_cmd(["findmnt", "-rn", "-M", str(path), "-o", "FSTYPE,FSROOT,UUID"])
+        fields = result.stdout.split()
+        if result.returncode or len(fields) != 3 or fields[:2] != ["btrfs", expected]:
+            raise RuntimeError(f"Unsafe mount at {path}, expected Btrfs {expected}")
+        if path == ROOT_DIR:
+            root_uuid = fields[2]
+        elif fields[2] != root_uuid:
+            raise RuntimeError(f"Unexpected filesystem at {path}")
 
-    Older installs (pre-fstab-lineage) created snapshots inside a plain
-    directory @/.snapshots while an empty @snapshots subvolume sat unmounted.
-    Relocate nested snapshot subvolumes into @snapshots, add the fstab entry,
-    and mount it. Idempotent and logged. No-op in sandbox mode or when the
-    mount already exists.
-    """
-    if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
-        return
+
+@contextlib.contextmanager
+def mounted_top_level(device):
+    # A mountpoint must NEVER be recursively cleaned, even on exceptions.
+    td = pathlib.Path(tempfile.mkdtemp(prefix="nord-rb-"))
     try:
-        if run_cmd(["findmnt", "-n", str(SNAP_DIR)]).returncode == 0:
-            return  # already a mountpoint
-        root_dev = _btrfs_root_device()
-        with tempfile.TemporaryDirectory(prefix="nord-topo-") as td:
-            res = run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
-            top = pathlib.Path(td)
-            dedicated = top / "@snapshots"
-            nested = top / "@" / ".snapshots"
-            if not dedicated.is_dir():
-                res2 = run_cmd(["btrfs", "subvolume", "create", str(dedicated)])
-                if res2.returncode != 0:
-                    raise RuntimeError(f"cannot create @snapshots: {res2.stderr.strip()}")
-            moved = []
-            if nested.is_dir():
-                for child in nested.iterdir():
-                    if child.name.startswith("nord-pre-update-"):
-                        target = dedicated / child.name
-                        if not target.exists():
-                            child.rename(target)
-                            moved.append(child.name)
-                # Remove the now-empty plain dir so the mount can cover it
-                try:
-                    nested.rmdir()
-                except OSError:
-                    pass
-            run_cmd(["umount", td])
-        # fstab entry (only if missing)
-        fstab = pathlib.Path("/etc/fstab")
-        if ROOT_DIR == pathlib.Path("/") and fstab.is_file():
-            content = fstab.read_text(encoding="utf-8")
-            if "/.snapshots" not in content:
-                uuid = run_cmd(["findmnt", "-n", "-o", "UUID", "/"]).stdout.strip()
-                if uuid:
-                    with open(fstab, "a", encoding="utf-8") as fh:
-                        fh.write(f"UUID={uuid}\t/.snapshots\tbtrfs\trw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2,subvol=/@snapshots\t0 0\n")
-                    log_event("info", "snapshots_topology_fstab_added", {"uuid": uuid})
-        res = run_cmd(["mount", "-o", "subvol=@snapshots", _btrfs_root_device(), str(SNAP_DIR)])
-        if res.returncode != 0:
-            raise RuntimeError(f"cannot mount @snapshots: {res.stderr.strip()}")
-        log_event("info", "snapshots_topology_fixed", {"moved": moved})
-    except Exception as exc:
-        # Topology fix is best-effort: snapshot creation must still work in the
-        # plain directory rather than breaking the update path.
-        log_event("warning", "snapshots_topology_fix_failed", {"error": str(exc)})
+        run_cmd(["mount", "-o", "subvolid=5", device, str(td)], check=True)
+        try:
+            yield td
+        finally:
+            run_cmd(["umount", str(td)], check=True)
+    finally:
+        td.rmdir()
 
 
 def is_url_allowed(url, cfg):
@@ -865,32 +836,28 @@ def _execute_rollback_unlocked(target, tx_journal=None):
             run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
         else:
             root_dev = _btrfs_root_device()
-            with tempfile.TemporaryDirectory(prefix="nord-rb-") as td:
-                run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
-                try:
-                    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                    top = pathlib.Path(td)
-                    # Sage field fix: snapshots may live in the dedicated
-                    # @snapshots subvolume (current topology) OR nested in
-                    # @/.snapshots (legacy unmounted-topology installs).
-                    snap_in_top = None
-                    for cand in (top / "@snapshots" / target["id"],
-                                 top / "@" / ".snapshots" / target["id"]):
-                        if cand.is_dir():
-                            snap_in_top = cand
-                            break
-                    if snap_in_top is None:
-                        raise RuntimeError(
-                            f"Snapshot missing in @snapshots: {target['id']} "
-                            f"(checked dedicated subvolume and legacy nested path)")
-                    broken = top / f"@broken-{ts}"
-                    (top / "@").rename(broken)
-                    res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
-                    if res.returncode != 0:
-                        broken.rename(top / "@")
-                        raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
-                finally:
-                    run_cmd(["umount", td])
+            with mounted_top_level(root_dev) as td:
+                ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                top = pathlib.Path(td)
+                # Sage field fix: snapshots may live in the dedicated
+                # @snapshots subvolume (current topology) OR nested in
+                # @/.snapshots (legacy unmounted-topology installs).
+                snap_in_top = None
+                for cand in (top / "@snapshots" / target["id"],
+                             top / "@" / ".snapshots" / target["id"]):
+                    if cand.is_dir():
+                        snap_in_top = cand
+                        break
+                if snap_in_top is None:
+                    raise RuntimeError(
+                        f"Snapshot missing in @snapshots: {target['id']} "
+                        f"(checked dedicated subvolume and legacy nested path)")
+                broken = top / f"@broken-{ts}"
+                (top / "@").rename(broken)
+                res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
+                if res.returncode != 0:
+                    broken.rename(top / "@")
+                    raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
             run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
     except Exception as exc:
         # Sage field fix: never strand the daemon in ROLLING_BACK with no
