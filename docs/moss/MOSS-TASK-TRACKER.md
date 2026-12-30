@@ -2,7 +2,7 @@
 
 States: TODO · IN_PROGRESS · IMPLEMENTED · TESTED_VM · TESTED_HARDWARE ·
 BLOCKED · DEFERRED. Hardware tasks are never marked verified by simulation.
-Last updated: 2026-12-30 23:00 EST (Hermes).
+Last updated: 2026-12-30 23:25 EST (Hermes).
 
 | ID | Task | State | Evidence |
 |----|------|-------|----------|
@@ -18,11 +18,11 @@ Last updated: 2026-12-30 23:00 EST (Hermes).
 | P2-1 | Crucible IV plan (40 scenarios) | IMPLEMENTED | docs/moss/CRUCIBLE-IV-PLAN.md |
 | P2-2 | Scenario 40: exact Sage regression, real Btrfs | TESTED_VM | tests/crucible4/test-sage-regression-btrfs.sh — A: reproduced, B: blocked, C: topology battery (container, real mounts) |
 | P2-3 | mklibrary.py synthetic 500 GiB-logical library | IMPLEMENTED | tests/crucible4/mklibrary.py, 4/4 unit tests |
-| P2-4 | New matrix tests (#3,4,6,7,10,14,15,16,18,22,32,36,37,38,39) | IN_PROGRESS | #7 #14 #15 TESTED_VM (container real-mount); #15 found+fixed a REAL symlink defect (phoenix cd91d5c); rest TODO |
+| P2-4 | New matrix tests | IN_PROGRESS | #3 #4 #7 #10 #14 #15 #32 #40 TESTED_VM — matrice complète run-all 9/9 PASS; 6 défauts réels du démon trouvés+corrigés (#15 symlink, #3 journal, #32 x2, +#14 confirmation); reste #6,16,18,22,36-39 |
 | P2-5 | 500 GiB full-scale run | TODO | needs dedicated sparse image run (~time-boxed) |
 | P2-6 | Full VM OTA cycle on hotfix set (crucible-ota rerun) | TESTED_VM | logs/crucible-iv-ota-alpha2-r2.log — 12 PASS stages, baseline->bridge->OTA->4 UEFI boots->rollback->re-apply, fixtures intact |
 | P3-1 | NØRD Vault (backend) | TESTED_VM | moss/nord-vault: CLI complet, PKGBUILD 0.5.0alpha1-1, 13/13 unit (stubbed) + integration vrai restic (backup/tamper-detect/restore sélectif/protection newer/rétention refusée) vérifiée par moi-même. TODO: UI, destinations distantes, hook pre-update |
-| P4-1 | NØRD Recovery 2.0 (extend nord-recovery, GUI wizard) | TODO | Codex phoenix tooling preserved on moss/recovery |
+| P4-1 | NØRD Recovery 2.0 (backend) | IMPLEMENTED | moss/recovery: audit 20 OK/4 FIXED, engine durci (traversal/absolu/dry-run/nouveautés), 9/9 tests, Main.qml parse qmllint; TODO: intégration package nord-recovery + QA visuelle GUI |
 | P5-1 | NØRD Library | TODO | |
 | P6-1 | NØRD Remote | TODO | |
 | P7-1 | Aurora 4.0 (Moss palette, contrast-verified) | TODO | |
