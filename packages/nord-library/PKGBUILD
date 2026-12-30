@@ -1,0 +1,20 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-library
+pkgver=0.5.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS read-only unified game-library inventory backend (PROJECT MOSS Phase 5)"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python')
+# Optional runtime integrations, detected at scan time (never required):
+#   flatpak     -> flatpak game/emulator source
+#   nord-vault  -> per-game backup-awareness
+optdepends=('flatpak: game/emulator flatpak inventory'
+            'nord-vault: backup-state awareness')
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -Dm0755 "${root}/usr/local/bin/nord-library" "${pkgdir}/usr/local/bin/nord-library"
+}
