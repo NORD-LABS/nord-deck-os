@@ -1,0 +1,11 @@
+[Unit]
+Description=NØRD Vault backup (PROJECT MOSS Phase 3)
+Documentation=https://github.com/NORD-LABS/nord-deck-os
+# Runs as the user. Never root, never a system unit.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nord-vault backup
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=3600

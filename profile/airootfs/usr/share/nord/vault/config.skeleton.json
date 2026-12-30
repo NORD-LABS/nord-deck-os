@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "_comment": "NØRD Vault config skeleton. Copy to ~/.config/nord/vault.json and edit. Destinations must be a different physical medium or remote — a Btrfs snapshot on the same disk is NOT a backup (PHOENIX-SAFETY-MODEL M5.2).",
+  "default_destination": "microsd",
+  "documents_opt_in": false,
+  "destinations": {
+    "microsd": {
+      "type": "local",
+      "path": "/run/media/deck/microsd/nord-vault",
+      "allow_remote": false
+    }
+  },
+  "custom_dirs": [],
+  "categories_disabled": []
+}

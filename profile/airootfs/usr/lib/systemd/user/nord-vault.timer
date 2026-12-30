@@ -1,0 +1,10 @@
+[Unit]
+Description=NØRD Vault daily backup timer (PROJECT MOSS Phase 3)
+Documentation=https://github.com/NORD-LABS/nord-deck-os
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
