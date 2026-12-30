@@ -42,6 +42,23 @@ def guard(path,root,make=False):
         if cur.is_symlink(): raise ValueError('Lien refusé '+str(cur))
         if make:cur.mkdir(exist_ok=True)
         if cur.exists() and not cur.is_dir():raise ValueError('Dossier en conflit '+str(cur))
+def members_of(archive,roots,name,counts):
+    # Passe de validation · un seul chemin dangereux refuse l'archive entière
+    # avant la moindre écriture. / Validation pass · a single dangerous path
+    # refuses the whole archive before anything is written.
+    wanted=[]
+    for m in archive:
+        p=Path(m.name)
+        if p.is_absolute() or '..' in p.parts:raise ValueError('Archive refusée · chemin dangereux / archive refused · dangerous path · '+m.name)
+        if not any(r=='*' or p.is_relative_to(r) for r in roots):continue
+        if name=='steam-userdata' and (len(p.parts)<3 or p.parts[2] not in ('config','241100','760-controller')):continue
+        if m.isdir():continue
+        if not m.isfile():
+            counts['links']+=1
+            continue
+        wanted.append(m.name)
+    return wanted
+
 def restore(src,home,selected,write,hashes,report=emit):
     jobs={}
     for key in selected:
@@ -57,7 +74,7 @@ def restore(src,home,selected,write,hashes,report=emit):
             if digest(f)!=expected:raise ValueError('SHA-256 incorrect · '+name)
             sources[name]=(path,os.fstat(f.fileno()))
     # All archives must pass before any restored file is created.
-    counts=dict(new=0,same=0,conflicts=0,links=0)
+    counts=dict(new=0,same=0,conflicts=0,links=0,bytes_new=0)
     state=home/'.local/state/nord-phoenix'
     if write: guard(state,home,True)
     for i,(name,(folder,roots)) in enumerate(jobs.items()):
@@ -65,17 +82,14 @@ def restore(src,home,selected,write,hashes,report=emit):
         with path.open('rb') as f:
             st=os.fstat(f.fileno())
             if (st.st_ino,st.st_dev,st.st_mtime_ns,st.st_size)!=(original.st_ino,original.st_dev,original.st_mtime_ns,original.st_size): raise ValueError('Source modifiée')
+            with open_tar_zst(f) as archive:
+                wanted=set(members_of(archive,roots,name,counts))
+            f.seek(0)
             last=-1
             with open_tar_zst(f) as archive:
                 for m in archive:
+                    if m.name not in wanted:continue
                     p=Path(m.name)
-                    if p.is_absolute() or '..' in p.parts:raise ValueError('Chemin dangereux')
-                    if not any(r=='*' or p.is_relative_to(r) for r in roots):continue
-                    if name=='steam-userdata' and (len(p.parts)<3 or p.parts[2] not in ('config','241100','760-controller')):continue
-                    if m.isdir():continue
-                    if not m.isfile():
-                        counts['links']+=1
-                        continue
                     dst=home/folder/p
                     guard(dst.parent,home,write)
                     if dst.is_symlink():raise ValueError('Lien cible refusé')
@@ -96,9 +110,14 @@ def restore(src,home,selected,write,hashes,report=emit):
                         if existing:
                             with dst.open('rb') as old:same=digest(old)==h.hexdigest()
                             status='same' if same else 'conflicts'
-                            if not same:report(last,'Conservé sans remplacement · '+m.name)
+                            if not same:
+                                # Jamais d'écrasement · le plus récent est indiqué.
+                                # / Never clobbered · the newer side is reported.
+                                newer='local' if dst.stat().st_mtime>=m.mtime else 'archive'
+                                report(last,'Conflit · conservé sans remplacement / conflict · local copy kept (plus récent / newer: '+newer+') · '+m.name)
                         else:
                             status='new'
+                            counts['bytes_new']+=m.size
                             if tmp:
                                 tmp.flush();os.fsync(tmp.fileno());tmp.close()
                                 os.chmod(tmp.name,0o700 if m.mode&0o111 else 0o600)
@@ -114,6 +133,14 @@ def restore(src,home,selected,write,hashes,report=emit):
                             tmp.close()
                             Path(tmp.name).unlink(missing_ok=True)
         report(30+int(68*(i+1)/len(jobs)),'Archive vérifiée · '+name)
+    if not write:
+        # Estimation espace/durée · aucune écriture en simulation.
+        # / Space & duration estimate · nothing is written in dry-run.
+        free=shutil.disk_usage(home).free
+        mib=counts['bytes_new']/1024**2
+        minutes=counts['bytes_new']/(40*1024**2)/60
+        warn=' · ESPACE INSUFFISANT / NOT ENOUGH SPACE' if counts['bytes_new']+1024**3>free else ''
+        report(97,'Estimation / estimate · {new} fichiers · {mib:.0f} Mio · ~{mn:.0f} min · libre / free {gio:.1f} Gio{warn}'.format(mib=mib,mn=minutes,gio=free/1024**3,warn=warn,**counts))
     report(98,'Nouveaux {new} · identiques {same} · conflits préservés {conflicts} · liens ignorés {links}'.format(**counts))
     return counts
 
