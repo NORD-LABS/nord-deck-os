@@ -1,18 +1,24 @@
 # MOSS SESSION RECOVERY — resume guide (update continuously)
 
-Last updated: 2026-12-30 22:15 EST by Hermes (kimi-k3).
+Last updated: 2026-12-30 23:20 EST by Hermes (kimi-k3).
 
 ## Current state
 
-- **Current branch:** `moss/crucible-iv` @ 31bc043 (pushed).
-- **Branches:**
-  - `moss/phoenix-sage-hotfix` @ 190f835 (pushed) — Codex fix integration,
-    safety model, incident review, hotfix v0.4.0-alpha.2 prep.
-  - `moss/recovery` @ f2bf646 (pushed) — Codex's Phoenix field-recovery
-    tooling preserved (audit in Phase 4).
-  - `moss/crucible-iv` @ 31bc043 (pushed) — scenario 40 + mklibrary + plan.
-- **Phase:** 2 (Crucible IV) in progress. Phase 1 (Phoenix) complete except
-  Update 3.0 deepening (P1-6/P1-7) which interlocks with Vault (P3-1).
+- **Current branch:** `moss/crucible-iv` @ 1fe3edc (pushed).
+- **Branches (all pushed):**
+  - `moss/phoenix-sage-hotfix` @ cd91d5c — Codex fix + hotfix 0.4.0alpha2-1
+    + require_daemon_path symlink/containment guard (Crucible #15 defect fix).
+  - `moss/recovery` @ f2bf646 — Codex Phoenix field-recovery tooling.
+  - `moss/crucible-iv` @ 1fe3edc — scenario 40 + #7/#14/#15 green,
+    crucible OTA full PASS on 0.4.0alpha2-1 (logs/crucible-iv-ota-alpha2-r2.log).
+  - `moss/nord-vault` @ 976c66c — Vault backend complete (unit 13/13,
+    integration real restic PASS).
+  - `moss/aurora-4` @ 1fe7307 — Moss design system (WCAG-verified palette).
+  - `moss/oled-preparation` @ 679c54b — nord-hwcap + OLED doc (20/20 fixtures).
+- **Worktrees:** ~/nord-deck-os-wt/{vault,aurora,oled,phoenix} — one per
+  branch; main checkout tracks moss/crucible-iv.
+- **Phase:** 2 nearly done (remaining: #3,4,6,10,16,18,22,32,36-39).
+  Phase 3 backend done (UI/hook/remote TODO). Phases 7/12 started (docs+hwcap).
 
 ## Completed (verified)
 
@@ -58,12 +64,14 @@ Last updated: 2026-12-30 22:15 EST by Hermes (kimi-k3).
 
 ## Next actions (priority order)
 
-1. Implement remaining NEW Crucible IV scenarios in P0 mount/deletion
-   class first: #7, #10, #14, #15, #32 (see CRUCIBLE-IV-PLAN.md).
-2. Rerun full `tests/test-sage-crucible-ota.sh` against the 0.4.0alpha2
-   package set (TCG ~15 min, background).
-3. Phase 3: NØRD Vault (branch moss/nord-vault from moss/phoenix-sage-hotfix).
-4. Phase 4: audit Codex recovery tooling on moss/recovery → Recovery 2.0.
+1. Remaining Crucible IV scenarios: #3, #4, #6, #10, #16, #18, #22, #32,
+   #36-39 + runner tests/crucible4/run-all.sh (see CRUCIBLE-IV-PLAN.md).
+2. Phase 4: audit Codex recovery tooling on moss/recovery → Recovery 2.0.
+3. Vault follow-ups: nord-update pre-update backup gate (P1-7), Vault UI
+   (Aurora phase), remote destinations (explicit opt-in, not implemented).
+4. Phases 5/6/8: Library, Remote, Studio.
+5. 500 GiB full-scale mklibrary run + visual QA (Phase 16) need a longer
+   window; ISO build (Phase 15) gated on P0/P1 completion.
 
 ## Decisions needed from owner (do not block on these)
 

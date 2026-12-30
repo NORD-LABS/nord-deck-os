@@ -21,7 +21,7 @@ Last updated: 2026-12-30 23:00 EST (Hermes).
 | P2-4 | New matrix tests (#3,4,6,7,10,14,15,16,18,22,32,36,37,38,39) | IN_PROGRESS | #7 #14 #15 TESTED_VM (container real-mount); #15 found+fixed a REAL symlink defect (phoenix cd91d5c); rest TODO |
 | P2-5 | 500 GiB full-scale run | TODO | needs dedicated sparse image run (~time-boxed) |
 | P2-6 | Full VM OTA cycle on hotfix set (crucible-ota rerun) | TESTED_VM | logs/crucible-iv-ota-alpha2-r2.log — 12 PASS stages, baseline->bridge->OTA->4 UEFI boots->rollback->re-apply, fixtures intact |
-| P3-1 | NØRD Vault | TODO | |
+| P3-1 | NØRD Vault (backend) | TESTED_VM | moss/nord-vault: CLI complet, PKGBUILD 0.5.0alpha1-1, 13/13 unit (stubbed) + integration vrai restic (backup/tamper-detect/restore sélectif/protection newer/rétention refusée) vérifiée par moi-même. TODO: UI, destinations distantes, hook pre-update |
 | P4-1 | NØRD Recovery 2.0 (extend nord-recovery, GUI wizard) | TODO | Codex phoenix tooling preserved on moss/recovery |
 | P5-1 | NØRD Library | TODO | |
 | P6-1 | NØRD Remote | TODO | |
