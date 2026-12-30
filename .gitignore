@@ -33,3 +33,6 @@ profile/airootfs/opt/pkg-cache/
 __pycache__/
 *.pyc
 dist-pkgs/
+
+# Crucible IV run artifacts (logs + JSON summaries are regenerated)
+tests/crucible4/results/
