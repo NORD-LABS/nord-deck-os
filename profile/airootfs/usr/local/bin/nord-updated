@@ -466,6 +466,32 @@ def mounted_top_level(device):
         td.rmdir()
 
 
+def require_daemon_path(path, containing_root):
+    """PHOENIX-SAFETY-MODEL M3.1(b) — Crucible IV scenario 15 finding.
+
+    A daemon-owned path must be a plain directory tree inside its expected
+    root: never a symlink itself, never reachable through a symlinked
+    ancestor, never escaping the root via realpath. Raises RuntimeError
+    BEFORE any mutation. String-prefix comparison is NOT sufficient (the
+    realpath check is the containment proof).
+    """
+    p = pathlib.Path(path)
+    root = pathlib.Path(containing_root)
+    # Check EVERY component from p up to and including the root, existing or
+    # not (is_symlink() is False for nonexistent paths; a missing leaf must
+    # not exempt a symlinked ancestor — mkdir(parents=True) follows those).
+    for cand in (p, *p.parents):
+        if cand.is_symlink():
+            raise RuntimeError(f"Refusing symlinked daemon path: {cand}")
+        if cand == root:
+            break
+    real_p = os.path.realpath(p)
+    real_root = os.path.realpath(root)
+    if real_p != real_root and not real_p.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise RuntimeError(f"Daemon path {p} escapes its root {root}")
+    return p
+
+
 def is_url_allowed(url, cfg):
     parsed = urllib.parse.urlparse(url)
     if TEST_SANDBOX and parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
@@ -653,6 +679,7 @@ def fetch_and_verify_manifest(channel, allow_downgrade=False):
 
 def download_and_verify_packages(manifest, tx_id):
     """Coupled download + SHA-256 + size verification into dedicated staging directory."""
+    require_daemon_path(STAGING_DIR, STATE_DIR)
     tx_stage = STAGING_DIR / tx_id
     if tx_stage.exists():
         shutil.rmtree(tx_stage)
@@ -728,6 +755,8 @@ def verify_secure_boot(phase="post"):
 
 def verify_esp_archive(archive_path):
     archive = pathlib.Path(archive_path)
+    if archive.is_symlink():
+        raise RuntimeError(f"Refusing symlinked ESP backup: {archive}")
     sha_file = pathlib.Path(str(archive) + ".sha256")
     if not archive.is_file():
         raise RuntimeError(f"ESP backup missing: {archive}")
@@ -744,6 +773,8 @@ def verify_esp_archive(archive_path):
 
 
 def enforce_snapshot_retention():
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
     max_keep = int(read_conf().get("max_snapshots", "5"))
     if max_keep < 1 or not SNAP_DIR.is_dir():
         return
@@ -760,10 +791,12 @@ def enforce_snapshot_retention():
 
 
 def create_snapshot_and_esp_backup(tag):
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
     if _env_sandbox("NORD_UPDATE_SANDBOX_FS") != "1":
         ensure_snapshots_topology()
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
-    ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     snap_path = SNAP_DIR / f"nord-pre-update-{tag}"
     esp_archive = ESP_BACKUP_DIR / f"esp-pre-update-{tag}.tar.zst"
     esp_sha = pathlib.Path(str(esp_archive) + ".sha256")
@@ -788,6 +821,8 @@ def create_snapshot_and_esp_backup(tag):
 
 
 def list_snapshots():
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
     snaps = []
     if SNAP_DIR.is_dir():
         for p in sorted(SNAP_DIR.glob("nord-pre-update-*"), reverse=True):
