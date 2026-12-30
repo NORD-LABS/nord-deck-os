@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NØRD Recovery
+GenericName=Assistant de restauration NØRD DECK OS
+Comment=Vérifier et restaurer Longshot, Decky, UnifiDeck, Steam et émulateurs sans SSH
+Exec=/bin/bash -c 'DIR="$(dirname "$1")"; exec /bin/bash "$DIR/bootstrap.sh"' _ %k
+Icon=system-software-install
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
