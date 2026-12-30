@@ -37,7 +37,7 @@
 > [!WARNING]
 > **Development status: `v0.3.0-alpha.1` (Alpha · Hardware-Validated on Steam Deck LCD; OLED untested).** Installed and running on a real **Steam Deck LCD (Aerith)** since `2026-12-26`: Gaming Mode (Gamescope + Steam GamepadUI), Desktop Mode (Aurora 2.0 Pistachio / Hyprland + 7 native Qt 6/QML NØRD apps), NØRD Update 2.0 (signed Manifest V2 + Btrfs/ESP transactional rollback), bidirectional session switching, EC/fan control, touchscreen, gyro, internal DSP audio, Secure Boot, and Wi-Fi are validated on physical hardware. Review [Known Issues](docs/known-issues.md) and [Trust Architecture](docs/trust-architecture.md) before installing.
 >
-> **Next: `v0.4.0-alpha.1` — Project Sage (Nightly channel, development).** Signed OTA published to the **Nightly channel only** (`release_seq=3`), VM-validated end-to-end (real baseline→upgrade→rollback→re-apply, zero mocks — see [`docs/sage/SAGE-OTA-VALIDATION.md`](docs/sage/SAGE-OTA-VALIDATION.md)). Hardware-dependent features (Bluetooth wake, HDMI-CEC, performance profiles) are implemented behind explicit opt-ins and remain **pending physical validation** ([test plan](docs/sage/SAGE-HARDWARE-TEST-PLAN.md)). Beta and Stable channels are unchanged; no automatic installation ever occurs — installation is a manual, owner-driven decision.
+> **⚠️ Nightly Sage v0.4.0-alpha.1 (seq=3): Do not install or apply previously downloaded copies.** Publication is paused following a reported data-loss issue. A validated replacement has not yet been announced. This notice concerns Sage Nightly seq=3 only.
 
 ---
 
