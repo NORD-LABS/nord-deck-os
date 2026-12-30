@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""NØRD DECK OS — NØRD Remote: unified launcher for existing streaming clients.
+
+NØRD Remote UNIFIES Moonlight/Chiaki/Sunshine-aware workflows; it never
+reimplements a streaming protocol, never creates network tunnels, never
+enables remote servers, and never touches personal accounts.
+
+Commands (all output JSON):
+  nord-remote hosts add <name> --address <addr> --type moonlight|chiaki [--port N]
+  nord-remote hosts list
+  nord-remote hosts remove <name>
+  nord-remote detect
+  nord-remote launch <name> [--execute]
+  nord-remote ping <name>
+  nord-remote netinfo
+  nord-remote profile set <name> --res 720p|800p|1080p --bitrate <kbps>
+  nord-remote favorite <name> [--unset]
+  nord-remote shortcut <name>
+
+State: exactly ONE file, ~/.config/nord/remote.json (home overridable with
+NORD_REMOTE_FAKE_HOME). `shortcut` additionally writes one .desktop helper on
+explicit request. Nothing else on the filesystem is ever written.
+
+Latency method (ping): TCP connect time to the host's streaming port
+(Moonlight GameStream HTTPS 47984/tcp, Chiaki 9295/tcp). Requires no ICMP
+echo and no raw-socket privileges, and probes the same path the stream uses.
+It is a reachability + RTT probe, not an in-game frame-latency measurement.
+"""
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+VERSION = "0.5.0-alpha.1"
+
+RESOLUTIONS = {
+    "720p": (1280, 720),
+    "800p": (1280, 800),   # Deck native
+    "1080p": (1920, 1080),
+}
+DEFAULT_PROFILE = {"resolution": "800p", "bitrate_kbps": 10000}
+DEFAULT_PORTS = {"moonlight": 47984, "chiaki": 9295}
+BITRATE_MIN, BITRATE_MAX = 500, 150000  # kbps
+
+CLIENT_SPECS = {
+    "moonlight": {
+        "binaries": ["moonlight"],
+        "flatpak_ids": ["com.moonlight_stream.Moonlight"],
+        "role": "client",
+        "protocols": ["GameStream", "Sunshine"],
+    },
+    "chiaki": {
+        "binaries": ["chiaki-cli", "chiaki"],
+        "flatpak_ids": ["io.github.streetpea.Chiaki4deck", "com.chiaki.Chiaki"],
+        "role": "client",
+        "protocols": ["PS Remote Play"],
+    },
+    "sunshine": {
+        "binaries": ["sunshine"],
+        "flatpak_ids": ["dev.lizardbyte.app.Sunshine"],
+        "role": "host-server",
+        "protocols": ["GameStream (host)"],
+    },
+}
+
+
+# --- home / registry ---------------------------------------------------------
+
+def home_dir():
+    fake = os.environ.get("NORD_REMOTE_FAKE_HOME")
+    return pathlib.Path(fake) if fake else pathlib.Path.home()
+
+
+def registry_path():
+    return home_dir() / ".config" / "nord" / "remote.json"
+
+
+def load_registry():
+    p = registry_path()
+    if p.exists():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("hosts"), dict):
+                return data
+        except Exception:
+            pass
+    return {"version": 1, "hosts": {}}
+
+
+def save_registry(data):
+    p = registry_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def fail(msg, code=1):
+    print(json.dumps({"error": msg}, indent=2))
+    sys.exit(code)
+
+
+# --- detect -------------------------------------------------------------------
+
+def _flatpak_installed(app_id):
+    if os.environ.get("NORD_REMOTE_NO_FLATPAK") == "1":
+        return False
+    if not shutil.which("flatpak"):
+        return False
+    r = subprocess.run(["flatpak", "info", app_id],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=False)
+    return r.returncode == 0
+
+
+def detect_clients():
+    out = {}
+    for name, spec in CLIENT_SPECS.items():
+        path = None
+        for b in spec["binaries"]:
+            w = shutil.which(b)
+            if w:
+                path = w
+                break
+        fp_ids = [fid for fid in spec["flatpak_ids"] if _flatpak_installed(fid)]
+        out[name] = {
+            "installed": bool(path or fp_ids),
+            "source": "path" if path else ("flatpak" if fp_ids else None),
+            "path": path,
+            "flatpak_ids": fp_ids,
+            "role": spec["role"],
+            "protocols": spec["protocols"],
+        }
+    return out
+
+
+def cmd_detect():
+    print(json.dumps({"clients": detect_clients(), "note": (
+        "not-found clients are reported honestly; NØRD Remote never installs "
+        "or enables anything itself")}, indent=2))
+
+
+# --- hosts CRUD -----------------------------------------------------------------
+
+def _valid_address(addr):
+    return bool(addr) and all(c not in addr for c in " \t\n\x00")
+
+
+def cmd_hosts(args):
+    data = load_registry()
+    hosts = data["hosts"]
+    if args.h_action == "add":
+        if args.h_type not in ("moonlight", "chiaki"):
+            fail("type must be moonlight|chiaki")
+        if not _valid_address(args.address):
+            fail("invalid address")
+        port = args.port or DEFAULT_PORTS[args.h_type]
+        if not (1 <= port <= 65535):
+            fail("port out of range")
+        hosts[args.name] = {
+            "address": args.address,
+            "type": args.h_type,
+            "port": port,
+            "profile": dict(DEFAULT_PROFILE),
+            "favorite": False,
+        }
+        save_registry(data)
+        print(json.dumps({"added": args.name, "host": hosts[args.name]}, indent=2))
+        return
+    if args.h_action == "list":
+        ordered = dict(sorted(hosts.items(),
+                              key=lambda kv: (not kv[1].get("favorite", False),
+                                              kv[0].lower())))
+        print(json.dumps({"hosts": ordered}, indent=2))
+        return
+    if args.h_action == "remove":
+        if args.name not in hosts:
+            fail(f"unknown host: {args.name}")
+        removed = hosts.pop(args.name)
+        save_registry(data)
+        print(json.dumps({"removed": args.name, "host": removed}, indent=2))
+
+
+# --- profile / favorite -----------------------------------------------------------
+
+def cmd_profile(args):
+    data = load_registry()
+    host = data["hosts"].get(args.name)
+    if not host:
+        fail(f"unknown host: {args.name}")
+    if args.p_action == "set":
+        if not (BITRATE_MIN <= args.bitrate <= BITRATE_MAX):
+            fail(f"bitrate out of range ({BITRATE_MIN}-{BITRATE_MAX} kbps)")
+        host["profile"] = {"resolution": args.res, "bitrate_kbps": args.bitrate}
+        save_registry(data)
+        print(json.dumps({"host": args.name, "profile": host["profile"]}, indent=2))
+        return
+    print(json.dumps({"host": args.name,
+                      "profile": host.get("profile", DEFAULT_PROFILE)}, indent=2))
+
+
+def cmd_favorite(args):
+    data = load_registry()
+    host = data["hosts"].get(args.name)
+    if not host:
+        fail(f"unknown host: {args.name}")
+    host["favorite"] = not args.unset
+    save_registry(data)
+    print(json.dumps({"host": args.name, "favorite": host["favorite"]}, indent=2))
+
+
+# --- launch ------------------------------------------------------------------------
+
+def build_launch_command(host):
+    """Exact client command for a registry host entry. Never executed here."""
+    htype = host["type"]
+    prof = host.get("profile") or DEFAULT_PROFILE
+    addr = host["address"]
+    if htype == "moonlight":
+        w, h = RESOLUTIONS.get(prof.get("resolution", "800p"), RESOLUTIONS["800p"])
+        kbps = int(prof.get("bitrate_kbps", DEFAULT_PROFILE["bitrate_kbps"]))
+        return ["moonlight", "stream", "--resolution", f"{w}x{h}",
+                "--bitrate", str(kbps), addr]
+    if htype == "chiaki":
+        # v1: chiaki-cli receives the host only; profile pass-through is a v2 item.
+        return ["chiaki-cli", "stream", addr]
+    fail(f"unsupported host type: {htype}")
+
+
+def _client_available(htype):
+    det = detect_clients()
+    if htype == "moonlight":
+        return det["moonlight"]["installed"], det["moonlight"]
+    if htype == "chiaki":
+        return det["chiaki"]["installed"], det["chiaki"]
+    return False, {}
+
+
+def cmd_launch(args):
+    data = load_registry()
+    host = data["hosts"].get(args.name)
+    if not host:
+        fail(f"unknown host: {args.name}")
+    cmdline = build_launch_command(host)
+    available, detail = _client_available(host["type"])
+    result = {
+        "host": args.name,
+        "dry_run": not args.execute,
+        "command": cmdline,
+        "command_line": " ".join(cmdline),
+        "client_available": available,
+    }
+    if not available:
+        result["error"] = (f"client for '{host['type']}' not installed "
+                           f"(looked on PATH and Flatpak)")
+        print(json.dumps(result, indent=2))
+        sys.exit(1)
+    if not args.execute:
+        result["note"] = "dry-run (default): re-run with --execute to launch"
+        print(json.dumps(result, indent=2))
+        return
+    r = subprocess.run(cmdline, check=False)
+    result["executed"] = True
+    result["returncode"] = r.returncode
+    print(json.dumps(result, indent=2))
+    if r.returncode != 0:
+        sys.exit(r.returncode)
+
+
+# --- ping (TCP connect-time latency) -------------------------------------------------
+
+def cmd_ping(args):
+    data = load_registry()
+    host = data["hosts"].get(args.name)
+    if not host:
+        fail(f"unknown host: {args.name}")
+    addr, port = host["address"], int(host["port"])
+    result = {"host": args.name, "address": addr, "port": port,
+              "method": "tcp-connect-time (no ICMP / no privileges needed)",
+              "ok": False, "latency_ms": None}
+    start = time.perf_counter()
+    try:
+        with socket.create_connection((addr, port), timeout=3.0):
+            pass
+        result["ok"] = True
+        result["latency_ms"] = round((time.perf_counter() - start) * 1000, 2)
+    except (OSError, socket.timeout) as e:
+        result["error"] = str(e) or e.__class__.__name__
+    print(json.dumps(result, indent=2))
+    if not result["ok"]:
+        sys.exit(1)
+
+
+# --- netinfo ---------------------------------------------------------------------------
+
+def netinfo():
+    sysfs = pathlib.Path(os.environ.get("NORD_REMOTE_SYSFS", "/sys/class/net"))
+    iw = shutil.which("iw")
+    ifaces = []
+    try:
+        entries = sorted(sysfs.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        name = entry.name
+        if name == "lo":
+            continue
+        def _rd(f):
+            try:
+                return (entry / f).read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
+        info = {
+            "name": name,
+            "operstate": _rd("operstate") or "unknown",
+            "mac": _rd("address") or None,
+            "mtu": int(_rd("mtu")) if _rd("mtu").isdigit() else None,
+            "speed_mbps": int(_rd("speed")) if _rd("speed").lstrip("-").isdigit()
+                          and int(_rd("speed")) > 0 else None,
+            "wireless": (entry / "wireless").exists(),
+        }
+        if info["wireless"] and iw:
+            r = subprocess.run([iw, "dev", name, "link"],
+                               capture_output=True, text=True, check=False)
+            if r.returncode == 0:
+                for line in r.stdout.splitlines():
+                    line = line.strip()
+                    if line.startswith("SSID:"):
+                        info["ssid"] = line.split("SSID:", 1)[1].strip()
+                    elif line.startswith("signal:"):
+                        info["signal"] = line.split("signal:", 1)[1].strip()
+                    elif line.startswith("rx bitrate:"):
+                        info["rx_bitrate"] = line.split("rx bitrate:", 1)[1].strip()
+        ifaces.append(info)
+    return {
+        "interfaces": ifaces,
+        "iw_available": bool(iw),
+        "note": ("read-only link info; absent fields mean the kernel/iw did not "
+                 "expose them — never fabricated"),
+    }
+
+
+def cmd_netinfo():
+    print(json.dumps(netinfo(), indent=2))
+
+
+# --- shortcut (Steam helper; never touches shortcuts.vdf) -------------------------------
+
+def cmd_shortcut(args):
+    data = load_registry()
+    host = data["hosts"].get(args.name)
+    if not host:
+        fail(f"unknown host: {args.name}")
+    apps_dir = home_dir() / ".local" / "share" / "applications"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    desktop = apps_dir / f"nord-remote-{args.name}.desktop"
+    exec_line = f"/usr/local/bin/nord-remote launch {args.name} --execute"
+    desktop.write_text("\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        f"Name=NØRD Remote — {args.name}",
+        f"Comment=Stream from {host['address']} ({host['type']})",
+        f"Exec={exec_line}",
+        "Icon=applications-games",
+        "Terminal=false",
+        "Categories=Game;",
+        "",
+    ]), encoding="utf-8")
+    print(json.dumps({
+        "desktop_file": str(desktop),
+        "exec": exec_line,
+        "shortcuts_vdf_touched": False,
+        "why_not_vdf": ("shortcuts.vdf is a binary file owned by a running Steam "
+                        "client; out-of-band edits are discarded or can corrupt the "
+                        "library. v1 writes a .desktop helper only."),
+        "instructions": [
+            "1. In Gaming Mode: Library → Add a Game → Add a Non-Steam Game.",
+            "2. Browse to the helper .desktop file above (or add 'nord-remote' "
+            "and set its launch options to: launch " + args.name + " --execute).",
+            "3. Optional: rename it in Steam and pick artwork.",
+        ],
+    }, indent=2))
+
+
+# --- main ---------------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(prog="nord-remote")
+    parser.add_argument("--version", action="version",
+                        version=f"nord-remote {VERSION}")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_hosts = sub.add_parser("hosts")
+    hs = p_hosts.add_subparsers(dest="h_action", required=True)
+    h_add = hs.add_parser("add")
+    h_add.add_argument("name")
+    h_add.add_argument("--address", required=True)
+    h_add.add_argument("--type", dest="h_type", required=True,
+                       choices=["moonlight", "chiaki"])
+    h_add.add_argument("--port", type=int, default=None)
+    hs.add_parser("list")
+    h_rm = hs.add_parser("remove")
+    h_rm.add_argument("name")
+
+    sub.add_parser("detect")
+
+    p_launch = sub.add_parser("launch")
+    p_launch.add_argument("name")
+    p_launch.add_argument("--execute", action="store_true",
+                          help="actually run the client (default: dry-run)")
+
+    p_ping = sub.add_parser("ping")
+    p_ping.add_argument("name")
+
+    sub.add_parser("netinfo")
+
+    p_prof = sub.add_parser("profile")
+    ps = p_prof.add_subparsers(dest="p_action", required=True)
+    p_set = ps.add_parser("set")
+    p_set.add_argument("name")
+    p_set.add_argument("--res", required=True, choices=sorted(RESOLUTIONS))
+    p_set.add_argument("--bitrate", required=True, type=int)
+    p_get = ps.add_parser("get")
+    p_get.add_argument("name")
+
+    p_fav = sub.add_parser("favorite")
+    p_fav.add_argument("name")
+    p_fav.add_argument("--unset", action="store_true")
+
+    p_sc = sub.add_parser("shortcut")
+    p_sc.add_argument("name")
+
+    args = parser.parse_args()
+    if args.cmd == "hosts":
+        cmd_hosts(args)
+    elif args.cmd == "detect":
+        cmd_detect()
+    elif args.cmd == "launch":
+        cmd_launch(args)
+    elif args.cmd == "ping":
+        cmd_ping(args)
+    elif args.cmd == "netinfo":
+        cmd_netinfo()
+    elif args.cmd == "profile":
+        cmd_profile(args)
+    elif args.cmd == "favorite":
+        cmd_favorite(args)
+    elif args.cmd == "shortcut":
+        cmd_shortcut(args)
+
+
+if __name__ == "__main__":
+    main()
