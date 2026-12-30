@@ -829,8 +829,17 @@ def enforce_snapshot_retention():
 def create_snapshot_and_esp_backup(tag):
     require_daemon_path(SNAP_DIR, ROOT_DIR)
     require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
+    require_daemon_path(BOOT_DIR, BOOT_DIR.parent)
     if _env_sandbox("NORD_UPDATE_SANDBOX_FS") != "1":
         ensure_snapshots_topology()
+        # Crucible IV #18: an unmounted ESP mountpoint dir is EMPTY — backing
+        # it up would attest a hollow ESP archive as valid, and a later
+        # rollback would "successfully" restore a bootless ESP. Refuse
+        # BEFORE any archive or snapshot is created.
+        res_esp = run_cmd(["findmnt", "-rn", "-M", str(BOOT_DIR), "-o", "FSTYPE"])
+        if res_esp.returncode != 0 or not res_esp.stdout.strip():
+            raise RuntimeError(
+                f"ESP not mounted at {BOOT_DIR}; refusing to back up an empty mountpoint dir")
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     snap_path = SNAP_DIR / f"nord-pre-update-{tag}"
@@ -882,6 +891,14 @@ def list_snapshots():
 
 def _execute_rollback_unlocked(target, tx_journal=None):
     """Internal rollback executor (caller must hold TransactionLock)."""
+    # Crucible IV #16: validate the ESP restore TARGET before anything is
+    # extracted — typed refusal, never a raw tar error mid-rollback, and
+    # never an extraction through a symlinked BOOT_DIR. (Containment root is
+    # BOOT_DIR's own parent: /boot legitimately sits at the fs root, and
+    # sandbox layouts keep boot/ and root/ as siblings.)
+    require_daemon_path(BOOT_DIR, BOOT_DIR.parent)
+    if not BOOT_DIR.is_dir():
+        raise RuntimeError(f"ESP/boot directory missing or not a directory: {BOOT_DIR}")
     esp_file = target.get("esp_backup")
     if not esp_file:
         raise RuntimeError(f"Refusing rollback: mandatory ESP backup missing for '{target['id']}'")
