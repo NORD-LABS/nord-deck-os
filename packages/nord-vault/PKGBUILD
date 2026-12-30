@@ -1,0 +1,19 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-vault
+pkgver=0.5.0alpha1
+pkgrel=1
+pkgdesc="NØRD Vault — PROJECT MOSS Phase 3 backup backend: restic backup, verification, selective restore (user units only)"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('restic' 'python')
+install=nord-vault.install
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -Dm0755 "${root}/usr/local/bin/nord-vault" "${pkgdir}/usr/local/bin/nord-vault"
+  install -Dm0644 "${root}/usr/lib/systemd/user/nord-vault.service" "${pkgdir}/usr/lib/systemd/user/nord-vault.service"
+  install -Dm0644 "${root}/usr/lib/systemd/user/nord-vault.timer" "${pkgdir}/usr/lib/systemd/user/nord-vault.timer"
+  install -Dm0644 "${root}/usr/share/nord/vault/config.skeleton.json" "${pkgdir}/usr/share/nord/vault/config.skeleton.json"
+}

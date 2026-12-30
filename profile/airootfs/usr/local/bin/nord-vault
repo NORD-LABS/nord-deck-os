@@ -1,0 +1,1070 @@
+#!/usr/bin/env python3
+"""nord-vault — NØRD Vault backend CLI (PROJECT MOSS Phase 3).
+
+Backup + verification + selective restore for user data, built on restic.
+Binding spec: docs/moss/NORD-VAULT.md. Safety policy:
+docs/moss/PHOENIX-SAFETY-MODEL.md (M3 deletion policy, M5 backup gate).
+
+Design rules honoured here:
+  * No root, no sudo, no system units — everything runs as the user.
+  * All machine output is JSON on stdout (default) or human-readable with
+    --pretty. Errors are JSON on stderr, exit non-zero.
+  * The restic password is generated at `init`, stored 0600 at
+    $NORD_VAULT_HOME/vault.key, never logged and NEVER included in any
+    backup set (hard exclude).
+  * Restore is dry-run by default (--execute explicit), goes through a
+    staging dir, and never overwrites a NEWER local file — conflicts are
+    reported, never silently resolved.
+  * Retention (forget --prune) runs ONLY after verify passes in the same
+    invocation AND the newest per-category snapshot spot-restores cleanly
+    to a staging dir.
+  * Steam Cloud state is `cloud-unknown` unless a real API answers. We
+    never fake it.
+
+Environment overrides (always available, never gated on root — mirrors
+the daemon's --test-sandbox pattern):
+  NORD_VAULT_FAKE_HOME  replace $HOME for ALL path resolution (tests)
+  NORD_VAULT_HOME       nord config dir (default: $HOME/.config/nord)
+  NORD_VAULT_CONFIG     exact path of vault.json
+  NORD_VAULT_RESTIC     restic binary name/path (default: restic)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "0.5.0alpha1"
+SCHEMA = 1
+
+# cloud_status vocabulary (UI must use exactly, per NORD-VAULT.md):
+#   verified | local-only | cloud-unknown | backup-missing | backup-outdated
+CLOUD_LOCAL_ONLY = "local-only"
+CLOUD_UNKNOWN = "cloud-unknown"
+
+EXCLUDED_PATHS_NOTE = "vault.key and the nord vault data dir are never backed up"
+
+
+class VaultError(Exception):
+    """Operational failure — reported as JSON on stderr, exit 1."""
+
+
+# ---------------------------------------------------------------------------
+# Environment / path resolution
+# ---------------------------------------------------------------------------
+
+def home() -> Path:
+    fake = os.environ.get("NORD_VAULT_FAKE_HOME")
+    if fake:
+        return Path(fake).expanduser()
+    return Path.home()
+
+
+def nord_home() -> Path:
+    override = os.environ.get("NORD_VAULT_HOME")
+    if override:
+        return Path(override).expanduser()
+    return home() / ".config" / "nord"
+
+
+def config_path() -> Path:
+    override = os.environ.get("NORD_VAULT_CONFIG")
+    if override:
+        return Path(override).expanduser()
+    return nord_home() / "vault.json"
+
+
+def key_path() -> Path:
+    return nord_home() / "vault.key"
+
+
+def data_dir() -> Path:
+    return home() / ".local" / "share" / "nord" / "vault"
+
+
+def manifests_dir() -> Path:
+    return data_dir() / "manifests"
+
+
+def staging_root() -> Path:
+    return data_dir() / "staging"
+
+
+def restic_bin() -> str:
+    return os.environ.get("NORD_VAULT_RESTIC", "restic")
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+DEFAULT_CONFIG = {
+    "schema": SCHEMA,
+    "default_destination": None,
+    "documents_opt_in": False,
+    "destinations": {},
+    "custom_dirs": [],
+    "categories_disabled": [],
+}
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["destinations"] = {}
+    cfg["custom_dirs"] = []
+    cfg["categories_disabled"] = []
+    p = config_path()
+    if p.exists():
+        try:
+            user = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise VaultError(f"config {p} unreadable: {exc}")
+        if not isinstance(user, dict):
+            raise VaultError(f"config {p} must be a JSON object")
+        for k, v in user.items():
+            cfg[k] = v
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# restic subprocess wrapper — password is NEVER logged, passed only via
+# RESTIC_PASSWORD_FILE pointing at the 0600 key file.
+# ---------------------------------------------------------------------------
+
+def restic(repo: str | None, args: list[str], timeout: int | None = None,
+           check: bool = True) -> subprocess.CompletedProcess:
+    key = key_path()
+    if not key.exists():
+        raise VaultError(
+            f"restic password key missing at {key} — run 'nord-vault init' first")
+    env = dict(os.environ)
+    env["RESTIC_PASSWORD_FILE"] = str(key)
+    cmd = [restic_bin()]
+    if repo:
+        cmd += ["-r", str(repo)]
+    cmd += args
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              env=env, timeout=timeout)
+    except FileNotFoundError:
+        raise VaultError(
+            f"restic binary '{restic_bin()}' not found — install the 'restic' package")
+    except subprocess.TimeoutExpired:
+        raise VaultError(f"restic timed out after {timeout}s: {' '.join(args[:2])}")
+    if check and proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        detail = tail[-1] if tail else f"exit {proc.returncode}"
+        raise VaultError(f"restic {' '.join(args[:1])} failed: {detail}")
+    return proc
+
+
+def json_lines(text: str):
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                yield json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+
+# ---------------------------------------------------------------------------
+# Scanner — category table per docs/moss/NORD-VAULT.md
+# ---------------------------------------------------------------------------
+
+def _dedupe(paths):
+    seen, out = set(), []
+    for p in paths:
+        rp = str(p)
+        if rp not in seen:
+            seen.add(rp)
+            out.append(p)
+    return out
+
+
+def steam_roots(h: Path) -> list[Path]:
+    cands = [
+        h / ".local/share/Steam",
+        h / ".steam/root",
+        h / ".steam/steam",
+        h / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    roots, seen = [], set()
+    for c in cands:
+        try:
+            if c.is_dir():
+                real = c.resolve()
+                if real not in seen:
+                    seen.add(real)
+                    roots.append(c)
+        except OSError:
+            continue
+    return roots
+
+
+def steam_libraries(h: Path) -> list[Path]:
+    """steamapps dirs: the root's own plus any from libraryfolders.vdf."""
+    libs = []
+    for root in steam_roots(h):
+        sa = root / "steamapps"
+        if sa.is_dir():
+            libs.append(sa)
+        lf = sa / "libraryfolders.vdf"
+        if lf.is_file():
+            try:
+                text = lf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                p = Path(m.group(1).replace("\\\\", "/")) / "steamapps"
+                if p.is_dir():
+                    libs.append(p)
+    return _dedupe(libs)
+
+
+def _glob_existing(patterns) -> list[Path]:
+    out = []
+    for pat in patterns:
+        try:
+            out.extend(p for p in pat if p.exists())
+        except OSError:
+            continue
+    return _dedupe(out)
+
+
+def build_categories(h: Path, cfg: dict) -> dict:
+    """Return ordered {name: {resolver, sensitive, cloud, opt_in}} spec."""
+    libs = steam_libraries(h)
+    roots = steam_roots(h)
+
+    def proton_save_dirs():
+        out = []
+        for sa in libs:
+            compat = sa / "compatdata"
+            if not compat.is_dir():
+                continue
+            try:
+                entries = sorted(compat.iterdir())
+            except OSError:
+                continue
+            for appdir in entries:
+                base = appdir / "pfx/drive_c/users/steamuser"
+                for sub in ("Saved Games", "AppData"):
+                    d = base / sub
+                    if d.is_dir():
+                        out.append(d)
+        return out
+
+    def shortcuts():
+        out = []
+        for r in roots:
+            out.extend(r.glob("userdata/*/config/shortcuts.vdf"))
+        return [p for p in out if p.is_file()]
+
+    def controller_cfgs():
+        out = []
+        for r in roots:
+            out.extend(p for p in r.glob("userdata/*/config/controller_configs")
+                       if p.is_dir())
+        return out
+
+    def ubisoft():
+        out = []
+        for sa in libs:
+            out.extend(sa.glob(
+                "compatdata/*/pfx/drive_c/Program Files*/Ubisoft*/savegames"))
+            out.extend(sa.glob(
+                "compatdata/*/pfx/drive_c/users/steamuser/Saved Games/Ubisoft*"))
+        return [p for p in out if p.exists()]
+
+    def minecraft():
+        out = [p for p in [h / ".minecraft/saves"] if p.is_dir()]
+        for appdir in sorted(h.glob(".var/app/org.prismlauncher*")):
+            if appdir.is_dir():
+                # bounded rglob: saves dirs under the launcher tree
+                try:
+                    out.extend(p for p in appdir.rglob("saves") if p.is_dir())
+                except OSError:
+                    continue
+        return _dedupe(out)
+
+    def custom():
+        out = []
+        for entry in cfg.get("custom_dirs", []):
+            if isinstance(entry, str):
+                entry = {"path": entry}
+            p = Path(os.path.expandvars(
+                entry.get("path", "").replace("~", str(h), 1)))
+            if p.exists():
+                out.append(p)
+        return out
+
+    specs = {
+        "steam_userdata": {
+            "paths": [r / "userdata" for r in roots if (r / "userdata").is_dir()],
+            "sensitive": True,          # local auth/config material
+            "cloud": CLOUD_UNKNOWN,     # Steam Cloud: never claimed without an API
+        },
+        "steam_shortcuts": {
+            "paths": shortcuts(), "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "controller_profiles": {
+            "paths": controller_cfgs(), "sensitive": False,
+            "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "proton_saves": {
+            "paths": proton_save_dirs(), "sensitive": False,
+            "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "wine_prefixes": {
+            "paths": [p for p in [h / ".wine"] if p.is_dir()]
+                     + [p for p in sorted(h.glob("Games/*/pfx")) if p.is_dir()],
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "heroic": {
+            "paths": [p for p in [h / ".config/heroic", h / "Games/Heroic"]
+                      if p.exists()],
+            "sensitive": True,          # store auth tokens
+            "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "ubisoft_saves": {
+            "paths": ubisoft(), "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "decky": {
+            "paths": [p for p in [h / ".config/decky", h / ".local/share/decky"]
+                      if p.exists()],
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "unifideck": {
+            "paths": [p for p in [h / ".config/unifideck",
+                                  h / ".local/share/unifideck"] if p.exists()],
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "emulator_saves": {
+            "paths": [p for p in [h / "Emulation/saves"] if p.is_dir()]
+                     + [p for p in sorted(h.glob(".var/app/org.emu*"))
+                        if p.exists()],
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "minecraft_worlds": {
+            "paths": minecraft(), "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "native_games": {
+            "paths": [p for p in [
+                h / ".config/godot/app_userdata",
+                h / ".config/unity3d",
+                h / ".config/StardewValley",
+                h / ".local/share/Terraria",
+            ] if p.exists()],
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "custom_dirs": {
+            "paths": custom(),
+            "sensitive": any(isinstance(e, dict) and e.get("sensitive")
+                             for e in cfg.get("custom_dirs", [])),
+            "cloud": CLOUD_LOCAL_ONLY,
+        },
+        "documents": {
+            # opt-in per spec (Documents, Photos)
+            "paths": ([p for p in [h / "Documents", h / "Photos"] if p.is_dir()]
+                      if cfg.get("documents_opt_in") else []),
+            "sensitive": False, "cloud": CLOUD_LOCAL_ONLY,
+            "opt_in": True,
+        },
+    }
+    disabled = set(cfg.get("categories_disabled", []))
+    return {name: spec for name, spec in specs.items() if name not in disabled}
+
+
+def measure_path(p: Path):
+    """(size_bytes, file_count, newest_mtime) for a file or dir tree."""
+    size = count = 0
+    newest = None
+    try:
+        if p.is_symlink() or p.is_file():
+            st = p.lstat()
+            return st.st_size, 1, st.st_mtime
+        for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+            dirnames[:] = [d for d in dirnames
+                           if not (Path(dirpath) / d).is_symlink()]
+            for fn in filenames:
+                fp = Path(dirpath) / fn
+                try:
+                    st = fp.lstat()
+                except OSError:
+                    continue
+                if fp.is_symlink():
+                    continue
+                size += st.st_size
+                count += 1
+                if newest is None or st.st_mtime > newest:
+                    newest = st.st_mtime
+    except OSError:
+        pass
+    return size, count, newest
+
+
+def scan_categories(cfg: dict) -> dict:
+    h = home()
+    cats = {}
+    for name, spec in build_categories(h, cfg).items():
+        size = count = 0
+        newest = None
+        present_paths = []
+        for p in spec["paths"]:
+            s, c, m = measure_path(p)
+            if c or p.exists():
+                present_paths.append(str(p))
+                size += s
+                count += c
+                if m is not None and (newest is None or m > newest):
+                    newest = m
+        entry = {
+            "present": bool(present_paths),
+            "paths": present_paths,
+            "size_bytes": size,
+            "file_count": count,
+            "newest_mtime": newest,
+            "cloud_status": spec["cloud"],
+            "sensitive": bool(spec["sensitive"]),
+        }
+        if spec.get("opt_in") and not cfg.get("documents_opt_in"):
+            entry["enabled"] = False
+            entry["note"] = "opt-in: set documents_opt_in in vault.json"
+        cats[name] = entry
+    return cats
+
+
+def full_scan(cfg: dict) -> dict:
+    cats = scan_categories(cfg)
+    return {
+        "tool": "nord-vault",
+        "version": VERSION,
+        "host": socket.gethostname(),
+        "home": str(home()),
+        "categories": cats,
+        "total_bytes": sum(c["size_bytes"] for c in cats.values()),
+        "cloud_status_note": "Steam Cloud reported 'cloud-unknown' unless a "
+                             "real API answers; never claimed.",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Destinations
+# ---------------------------------------------------------------------------
+
+def resolve_destination(name_or_path: str | None, cfg: dict) -> tuple[str, str]:
+    """Return (name, repo_path). A destination must be a different physical
+    medium or remote — a path on the same disk is NOT a backup (M5.2);
+    we cannot prove media identity here, so we surface the warning."""
+    dests = cfg.get("destinations", {})
+    name = name_or_path or cfg.get("default_destination")
+    if not name:
+        raise VaultError("no destination given and no default_destination in "
+                         f"{config_path()}")
+    if name in dests:
+        d = dests[name]
+        if d.get("type", "local") != "local" and not d.get("allow_remote"):
+            raise VaultError(
+                f"destination '{name}' is remote and lacks allow_remote: true")
+        if d.get("type", "local") != "local":
+            raise VaultError(
+                f"destination '{name}': remote backends are not implemented in "
+                "this build (local dir / microSD / USB only)")
+        path = d.get("path")
+        if not path:
+            raise VaultError(f"destination '{name}' has no path")
+        return name, str(Path(os.path.expandvars(
+            path.replace("~", str(home()), 1))))
+    # treat as a literal path
+    p = Path(os.path.expandvars(str(name_or_path).replace("~", str(home()), 1)))
+    return str(name_or_path), str(p)
+
+
+def cmd_init(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    repo_p = Path(repo)
+    if not repo_p.is_dir():
+        raise VaultError(f"destination path {repo} is not a mounted/available "
+                         "directory (microSD present?)")
+    key = key_path()
+    generated = False
+    if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(key.parent, 0o700)
+        # generated at setup, stored 0600, never logged, never backed up
+        key.write_text(secrets.token_hex(32) + "\n", encoding="ascii")
+        os.chmod(key, 0o600)
+        generated = True
+    if (repo_p / "config").exists():
+        return {"ok": True, "destination": name, "repo": repo,
+                "already_initialized": True, "key_generated": generated}
+    restic(repo, ["init", "--json"], timeout=120)
+    return {"ok": True, "destination": name, "repo": repo,
+            "already_initialized": False, "key_generated": generated}
+
+
+def cmd_destinations(args) -> dict:
+    cfg = load_config()
+    dests = cfg.get("destinations", {})
+    if args.dest_action == "list":
+        out = {}
+        for name, d in dests.items():
+            path = os.path.expandvars(
+                str(d.get("path", "")).replace("~", str(home()), 1))
+            out[name] = {
+                "type": d.get("type", "local"),
+                "path": path,
+                "allow_remote": bool(d.get("allow_remote", False)),
+                "present": Path(path).is_dir(),
+                "repo_initialized": (Path(path) / "config").exists(),
+            }
+        return {"destinations": out,
+                "default_destination": cfg.get("default_destination"),
+                "warning": "A Btrfs snapshot on the same disk is NOT a "
+                           "backup; destinations must be a different "
+                           "physical medium or remote (M5.2)."}
+    # test
+    name, repo = resolve_destination(args.name, cfg)
+    repo_p = Path(repo)
+    checks = {}
+    checks["present"] = repo_p.is_dir()
+    writable = False
+    if checks["present"]:
+        try:
+            fd, tmp = tempfile.mkstemp(dir=repo, prefix=".nord-vault-probe-")
+            os.close(fd)
+            os.unlink(tmp)
+            writable = True
+        except OSError:
+            writable = False
+    checks["writable"] = writable
+    free = shutil.disk_usage(repo).free if checks["present"] else 0
+    checks["free_bytes"] = free
+    estimate = None
+    latest = latest_manifest()
+    if latest:
+        estimate = latest.get("total_bytes") or 0
+    checks["required_estimate_bytes"] = estimate
+    checks["free_space_ok"] = (free >= int(estimate * 1.2)) if estimate else True
+    checks["repo_initialized"] = (repo_p / "config").exists()
+    if checks["repo_initialized"]:
+        try:
+            restic(repo, ["snapshots", "--json", "--latest", "1"], timeout=30)
+            checks["repo_readable"] = True
+        except VaultError:
+            checks["repo_readable"] = False
+    else:
+        checks["repo_readable"] = None
+    schedulable = all(v for k, v in checks.items()
+                      if k in ("present", "writable", "free_space_ok",
+                               "repo_initialized"))
+    return {"destination": name, "path": repo, "checks": checks,
+            "schedulable": bool(schedulable)}
+
+
+# ---------------------------------------------------------------------------
+# Manifests
+# ---------------------------------------------------------------------------
+
+def write_manifest(snapshot_id: str, duration: float, dest_name: str,
+                   scan: dict, summary: dict) -> Path:
+    manifests_dir().mkdir(parents=True, exist_ok=True)
+    man = {
+        "schema": SCHEMA,
+        "snapshot_id": snapshot_id,
+        "time": time.time(),
+        "time_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "duration_s": round(duration, 3),
+        "host": socket.gethostname(),
+        "vault_version": VERSION,
+        "destination": dest_name,
+        "categories": scan["categories"],
+        "total_bytes": summary.get("total_bytes_processed",
+                                   scan["total_bytes"]),
+        "total_files": summary.get("total_files_processed"),
+        "sensitive": any(c["sensitive"] and c["present"]
+                         for c in scan["categories"].values()),
+    }
+    path = manifests_dir() / f"{snapshot_id}.json"
+    path.write_text(json.dumps(man, indent=2, sort_keys=True),
+                    encoding="utf-8")
+    return path
+
+
+def latest_manifest() -> dict | None:
+    d = manifests_dir()
+    if not d.is_dir():
+        return None
+    files = sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        return None
+    try:
+        return json.loads(files[-1].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Backup
+# ---------------------------------------------------------------------------
+
+def build_backup_paths(scan: dict) -> list[str]:
+    paths = []
+    for cat in scan["categories"].values():
+        if cat["present"]:
+            paths.extend(cat["paths"])
+    # never duplicate, never empty
+    return sorted(set(paths))
+
+
+def write_exclude_file(repo: str) -> str:
+    """Hard excludes: the restic key, the nord vault data dir, and the repo
+    itself (if it happens to live under $HOME). None of these may ever be
+    part of a backup set."""
+    lines = [str(key_path()), str(data_dir()), str(Path(repo).resolve())]
+    fd, path = tempfile.mkstemp(prefix="nord-vault-excludes-",
+                                dir=str(staging_root() ))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+def cmd_backup(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    if not (Path(repo) / "config").exists():
+        hint = args.destination or "<destination>"
+        raise VaultError(f"repo at {repo} is not initialized — run "
+                         f"'nord-vault init {hint}' first")
+    t0 = time.time()
+    scan = full_scan(cfg)
+    paths = build_backup_paths(scan)
+    if not paths:
+        raise VaultError("nothing to back up: no category is present")
+    staging_root().mkdir(parents=True, exist_ok=True)
+    excl = write_exclude_file(repo)
+    fd, files_from = tempfile.mkstemp(prefix="nord-vault-files-",
+                                      dir=str(staging_root()))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(paths) + "\n")
+    rargs = ["backup", "--json", "--tag", "nord-vault",
+             "--exclude-file", excl, "--files-from-verbatim", files_from]
+    if args.pre_update:
+        rargs += ["--tag", "pre-update"]
+    try:
+        proc = restic(repo, rargs, timeout=args.timeout)
+    finally:
+        for tmp in (excl, files_from):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    summary = {}
+    for obj in json_lines(proc.stdout):
+        if obj.get("message_type") == "summary":
+            summary = obj
+    snap = summary.get("snapshot_id")
+    if not snap:
+        raise VaultError("restic backup succeeded but reported no snapshot id")
+    # partial backups are never presented as complete: manifest is written
+    # only after restic returned success above.
+    man_path = write_manifest(snap, time.time() - t0, name, scan, summary)
+    return {
+        "ok": True,
+        "snapshot_id": snap,
+        "destination": name,
+        "repo": repo,
+        "pre_update": bool(args.pre_update),
+        "categories": {k: {"size_bytes": v["size_bytes"],
+                           "file_count": v["file_count"],
+                           "sensitive": v["sensitive"]}
+                       for k, v in scan["categories"].items() if v["present"]},
+        "total_bytes_processed": summary.get("total_bytes_processed"),
+        "files_new": summary.get("files_new"),
+        "duration_s": round(time.time() - t0, 3),
+        "manifest": str(man_path),
+        "resumable": "interrupted backups resume; restic is "
+                     "content-addressed",
+    }
+
+
+# ---------------------------------------------------------------------------
+# List / verify
+# ---------------------------------------------------------------------------
+
+def cmd_list(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    proc = restic(repo, ["snapshots", "--json"], timeout=60)
+    snaps = []
+    text = proc.stdout.strip()
+    if text:
+        try:
+            snaps = json.loads(text)
+        except json.JSONDecodeError:
+            for obj in json_lines(text):
+                if isinstance(obj, list):
+                    snaps.extend(obj)
+                else:
+                    snaps.append(obj)
+    return {"destination": name, "repo": repo, "count": len(snaps),
+            "snapshots": snaps}
+
+
+def run_verify(repo: str, read_data_subset: str | None) -> dict:
+    vargs = ["check", "--json"]
+    if read_data_subset:
+        vargs += ["--read-data-subset", read_data_subset]
+    proc = restic(repo, vargs, timeout=600, check=False)
+    errors = []
+    for obj in json_lines(proc.stdout):
+        if obj.get("message_type") == "error" or obj.get("error"):
+            errors.append(str(obj.get("error") or obj.get("message") or obj))
+    if proc.returncode != 0 and not errors:
+        tail = (proc.stderr or "").strip().splitlines()
+        errors = tail[-3:] if tail else [f"restic check exit {proc.returncode}"]
+    return {"ok": proc.returncode == 0, "errors": errors,
+            "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "read_data_subset": read_data_subset}
+
+
+def cmd_verify(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    result = run_verify(repo, args.read_data_subset)
+    result.update({"destination": name, "repo": repo})
+    if not result["ok"]:
+        # machine path: health status on stdout, non-zero exit
+        emit(result, args)
+        raise SystemExit(1)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Restore — staging-dir merge with newer-file protection
+# ---------------------------------------------------------------------------
+
+def safe_rmtree(path: Path):
+    """M3 guard: only our own staging dirs; refuse symlinks and mounts."""
+    if path.is_symlink():
+        raise VaultError(f"refusing to rmtree symlink {path}")
+    if os.path.ismount(path):
+        raise VaultError(f"refusing to rmtree mountpoint {path}")
+    shutil.rmtree(path)
+
+
+def iter_staged_files(staging: Path):
+    for dirpath, dirnames, filenames in os.walk(staging, followlinks=False):
+        for fn in filenames:
+            yield Path(dirpath) / fn
+
+
+def merge_plan(staging: Path, target_override: Path | None) -> dict:
+    """Compare staged files against their destinations.
+
+    Never overwrite a NEWER local file. mtime+size comparison; ties and
+    same-mtime-size-diffs are conflicts (reported, not resolved).
+    """
+    plan = {"copy": [], "replace_older": [], "skip_current": [],
+            "conflicts": []}
+    for staged in iter_staged_files(staging):
+        rel = staged.relative_to(staging)
+        dest = (target_override / rel) if target_override else Path(
+            "/" ) / rel
+        st = staged.lstat()
+        entry = {"path": str(dest), "staged": str(staged),
+                 "size": st.st_size, "mtime": st.st_mtime}
+        if not dest.exists() and not dest.is_symlink():
+            plan["copy"].append(entry)
+            continue
+        try:
+            dt = dest.lstat()
+        except OSError:
+            plan["copy"].append(entry)
+            continue
+        if dt.st_mtime > st.st_mtime:
+            entry["reason"] = "local-newer"
+            entry["local_size"] = dt.st_size
+            entry["local_mtime"] = dt.st_mtime
+            plan["conflicts"].append(entry)
+        elif dt.st_mtime == st.st_mtime:
+            if dt.st_size == st.st_size:
+                plan["skip_current"].append(entry)
+            else:
+                entry["reason"] = "same-mtime-size-diff"
+                entry["local_size"] = dt.st_size
+                plan["conflicts"].append(entry)
+        else:
+            entry["local_size"] = dt.st_size
+            entry["local_mtime"] = dt.st_mtime
+            plan["replace_older"].append(entry)
+    return plan
+
+
+def execute_merge(plan: dict):
+    copied = replaced = 0
+    for entry in plan["copy"]:
+        dest = Path(entry["path"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(entry["staged"], dest)
+        copied += 1
+    for entry in plan["replace_older"]:
+        dest = Path(entry["path"])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(entry["staged"], dest)
+        replaced += 1
+    return copied, replaced
+
+
+def cmd_restore(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    staging_root().mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="restore-",
+                                    dir=str(staging_root())))
+    rargs = ["restore", args.snapshot, "--target", str(staging)]
+    for inc in args.include or []:
+        rargs += ["--include", inc]
+    try:
+        restic(repo, rargs, timeout=args.timeout)
+        target_override = Path(args.target) if args.target else None
+        plan = merge_plan(staging, target_override)
+        copied = replaced = 0
+        if args.execute:
+            copied, replaced = execute_merge(plan)
+    finally:
+        safe_rmtree(staging)
+    result = {
+        "ok": True,
+        "snapshot": args.snapshot,
+        "destination": name,
+        "dry_run": not args.execute,
+        "executed": bool(args.execute),
+        "planned": {
+            "copy": len(plan["copy"]),
+            "replace_older": len(plan["replace_older"]),
+            "skip_current": len(plan["skip_current"]),
+        },
+        "conflicts": [{"path": c["path"], "reason": c["reason"],
+                       "local_mtime": c.get("local_mtime"),
+                       "local_size": c.get("local_size")}
+                      for c in plan["conflicts"]],
+        "note": "dry-run: re-run with --execute to apply" if not args.execute
+                else "merge applied; conflicts were NOT overwritten",
+    }
+    if args.execute:
+        result["copied"] = copied
+        result["replaced_older"] = replaced
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Retention — gated by verify + per-category spot restore (safety rule 1)
+# ---------------------------------------------------------------------------
+
+def spot_restore_check(repo: str, manifest: dict, timeout: int) -> dict:
+    """Restore the newest snapshot to staging and confirm every category that
+    the manifest says is protected actually has files in the staged tree."""
+    staging_root().mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="spot-restore-",
+                                    dir=str(staging_root())))
+    results = {}
+    ok = True
+    try:
+        restic(repo, ["restore", "latest", "--target", str(staging)],
+               timeout=timeout)
+        for cat, info in (manifest.get("categories") or {}).items():
+            if not info.get("present") or not info.get("file_count"):
+                continue
+            found = 0
+            for p in info.get("paths", []):
+                staged = staging / str(Path(p).relative_to("/"))
+                if staged.is_dir():
+                    found += sum(1 for _ in staged.rglob("*") if _.is_file())
+                elif staged.is_file():
+                    found += 1
+            results[cat] = {"expected_files": info["file_count"],
+                            "staged_files": found, "ok": found > 0}
+            if found == 0:
+                ok = False
+    finally:
+        safe_rmtree(staging)
+    return {"ok": ok, "categories": results}
+
+
+def cmd_retention(args) -> dict:
+    cfg = load_config()
+    name, repo = resolve_destination(args.destination, cfg)
+    # Rule 1: forget --prune ONLY after a successful verify in THIS invocation.
+    verify = run_verify(repo, args.read_data_subset)
+    if not verify["ok"]:
+        return_refuse(args, {
+            "ok": False, "refused": True, "destination": name,
+            "reason": "verify failed; retention is gated on a passing verify "
+                      "(safety rule 1)",
+            "verify": verify,
+        })
+    manifest = latest_manifest()
+    if not manifest:
+        return_refuse(args, {
+            "ok": False, "refused": True, "destination": name,
+            "reason": "no vault manifest found; cannot confirm protected "
+                      "categories are restorable",
+            "verify": verify,
+        })
+    try:
+        spot = spot_restore_check(repo, manifest, args.timeout)
+    except VaultError as exc:
+        return_refuse(args, {
+            "ok": False, "refused": True, "destination": name,
+            "reason": f"newest snapshot failed spot-restore to staging: "
+                      f"{exc}; refusing to prune (safety rule 1)",
+            "verify": verify,
+        })
+    if not spot["ok"]:
+        return_refuse(args, {
+            "ok": False, "refused": True, "destination": name,
+            "reason": "newest per-category snapshot failed spot-restore to "
+                      "staging; refusing to prune",
+            "verify": verify, "spot_restore": spot,
+        })
+    proc = restic(repo, ["forget", "--keep-last", str(args.keep_last),
+                         "--prune"], timeout=args.timeout)
+    return {"ok": True, "refused": False, "destination": name,
+            "keep_last": args.keep_last,
+            "verify": verify, "spot_restore": spot,
+            "forget_output_tail": proc.stdout.strip().splitlines()[-3:]
+            if proc.stdout.strip() else []}
+
+
+def return_refuse(args, payload):
+    emit(payload, args)
+    raise SystemExit(1)
+
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+
+def pretty_print(cmd: str, data: dict):
+    if cmd == "scan" and "categories" in data:
+        print(f"nord-vault {data.get('version', VERSION)} — scan of "
+              f"{data.get('home')}")
+        for name, c in data["categories"].items():
+            flag = " [sensitive]" if c.get("sensitive") else ""
+            if c["present"]:
+                print(f"  {name:22s} {c['size_bytes']:>12d} B  "
+                      f"{c['file_count']:>6d} files  {c['cloud_status']}{flag}")
+            else:
+                note = f" ({c['note']})" if c.get("note") else ""
+                print(f"  {name:22s} {'—':>12s}    absent{note}{flag}")
+        print(f"  {'TOTAL':22s} {data.get('total_bytes', 0):>12d} B")
+    else:
+        print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def emit(data: dict, args):
+    if getattr(args, "pretty", False):
+        pretty_print(getattr(args, "cmd", ""), data)
+    else:
+        print(json.dumps(data, indent=None, sort_keys=True))
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="nord-vault",
+        description="NØRD Vault backend (PROJECT MOSS Phase 3) — restic "
+                    "backup/verify/restore for user data. JSON by default.")
+    p.add_argument("--pretty", action="store_true",
+                   help="human-readable output instead of JSON")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("scan", help="inventory of backup-worthy data")
+
+    sp = sub.add_parser("init", help="create repo at a destination")
+    sp.add_argument("destination", nargs="?",
+                    help="configured destination name or a literal path")
+
+    sp = sub.add_parser("backup", help="inventory-driven restic backup")
+    sp.add_argument("--destination")
+    sp.add_argument("--pre-update", action="store_true",
+                    help="tag snapshot pre-update (nord-update M5 gate)")
+    sp.add_argument("--timeout", type=int, default=3600)
+
+    sp = sub.add_parser("list", help="snapshots")
+    sp.add_argument("--destination")
+
+    sp = sub.add_parser("verify", help="restic check → health status")
+    sp.add_argument("--destination")
+    sp.add_argument("--read-data-subset", default=None,
+                    help="e.g. '5%%' to also read a data subset")
+
+    sp = sub.add_parser("restore", help="selective restore (dry-run default)")
+    sp.add_argument("--destination")
+    sp.add_argument("--snapshot", default="latest")
+    sp.add_argument("--include", action="append",
+                    help="restic include pattern (repeatable)")
+    sp.add_argument("--target", help="restore under this dir instead of the "
+                                     "original locations")
+    sp.add_argument("--execute", action="store_true",
+                    help="actually merge (default is dry-run)")
+    sp.add_argument("--timeout", type=int, default=3600)
+
+    sp = sub.add_parser("retention", help="forget+prune, gated on verify")
+    sp.add_argument("--destination")
+    sp.add_argument("--keep-last", type=int, default=7)
+    sp.add_argument("--read-data-subset", default=None)
+    sp.add_argument("--timeout", type=int, default=3600)
+
+    sp = sub.add_parser("destinations", help="list/test destinations")
+    dsp = sp.add_subparsers(dest="dest_action", required=True)
+    dsp.add_parser("list")
+    t = dsp.add_parser("test")
+    t.add_argument("name", nargs="?")
+    return p
+
+
+HANDLERS = {
+    "scan": lambda a: full_scan(load_config()),
+    "init": cmd_init,
+    "backup": cmd_backup,
+    "list": cmd_list,
+    "verify": cmd_verify,
+    "restore": cmd_restore,
+    "retention": cmd_retention,
+    "destinations": cmd_destinations,
+}
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = HANDLERS[args.cmd](args)
+    except VaultError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 1
+    except SystemExit as exc:  # cmd_verify / return_refuse already emitted
+        return int(exc.code or 0)
+    if result is not None:
+        emit(result, args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

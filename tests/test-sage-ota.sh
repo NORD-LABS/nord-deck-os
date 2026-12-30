@@ -10,8 +10,12 @@ err() { echo "ERROR: $*" >&2; fail=1; }
 ok()  { echo "OK: $*"; }
 
 # --- 1. pkgver/pkgrel consistency across all nord-* packages ----------------
-expected_ver="0.4.0alpha1"
-expected_rel="2"
+# MOSS CHANGE (2026-12-30, documented in docs/moss/SAGE-HOTFIX-0.4.0-alpha.2.md):
+# expectations advanced to the Sage hotfix set 0.4.0alpha2-1. The set stays
+# UNIFORM (all 7 packages) because nord-updated's transitional-state detection
+# treats mixed nord package versions as a bootstrap in progress.
+expected_ver="0.4.0alpha2"
+expected_rel="1"
 for pb in packages/nord-*/PKGBUILD; do
   name="$(basename "$(dirname "${pb}")")"
   ver="$(bash -c "source '${pb}' >/dev/null 2>&1; echo \${pkgver}")"
@@ -19,14 +23,15 @@ for pb in packages/nord-*/PKGBUILD; do
   [[ "${ver}" == "${expected_ver}" ]] || err "${name} pkgver=${ver} (expected ${expected_ver})"
   [[ "${rel}" == "${expected_rel}" ]] || err "${name} pkgrel=${rel} (expected ${expected_rel})"
 done
-ok "pkgver/pkgrel consistent across nord-* packages"
+ok "pkgver/pkgrel consistent across nord-* packages (hotfix set 0.4.0alpha2-1)"
 
 # --- 2. Arch version ordering (vercmp) ---------------------------------------
 if command -v vercmp >/dev/null 2>&1; then
   [[ "$(vercmp 0.4.0alpha1 0.3.0alpha1)" -gt 0 ]] || err "vercmp: 0.4.0alpha1 must sort after 0.3.0alpha1"
   [[ "$(vercmp 0.4.0alpha1-1 0.3.0alpha1-1)" -gt 0 ]] || err "vercmp: 0.4.0alpha1-1 must sort after 0.3.0alpha1-1"
   [[ "$(vercmp 0.4.0 0.4.0alpha1)" -gt 0 ]] || err "vercmp: 0.4.0 must sort after 0.4.0alpha1 (alpha < release)"
-  ok "vercmp ordering valid (0.3.0alpha1[-1] < 0.4.0alpha1[-1] < 0.4.0)"
+  [[ "$(vercmp 0.4.0alpha2-1 0.4.0alpha1-2)" -gt 0 ]] || err "vercmp: hotfix 0.4.0alpha2-1 must sort after 0.4.0alpha1-2"
+  ok "vercmp ordering valid (0.3.0alpha1[-1] < 0.4.0alpha1[-2] < 0.4.0alpha2-1 < 0.4.0)"
 else
   echo "SKIP: vercmp not available (run inside an Arch container)"
 fi
