@@ -424,6 +424,13 @@ def check_preflight(force_battery=False):
         min_boot = int(cfg.get("min_boot_free_mib", "64"))
         if boot_free_mib < min_boot:
             issues.append(f"Insufficient /boot ESP space: {boot_free_mib} MiB free (need >= {min_boot} MiB)")
+        # Crucible IV #18: an unmounted ESP mountpoint is an EMPTY dir — an
+        # update must never proceed to "back up" it. Preflight refusal means
+        # the journal never advances (op_apply preflights before journaling).
+        if _env_sandbox("NORD_UPDATE_SANDBOX_FS") != "1":
+            res_esp = run_cmd(["findmnt", "-rn", "-M", str(BOOT_DIR), "-o", "FSTYPE"])
+            if res_esp.returncode != 0 or not res_esp.stdout.strip():
+                issues.append(f"ESP not mounted at {BOOT_DIR}; refusing to risk a hollow bootloader backup")
     else:
         issues.append(f"ESP/boot directory missing: {BOOT_DIR}")
 
