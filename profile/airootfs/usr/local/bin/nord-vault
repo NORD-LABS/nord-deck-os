@@ -924,7 +924,15 @@ def cmd_retention(args) -> dict:
                       "categories are restorable",
             "verify": verify,
         })
-    spot = spot_restore_check(repo, manifest, args.timeout)
+    try:
+        spot = spot_restore_check(repo, manifest, args.timeout)
+    except VaultError as exc:
+        return_refuse(args, {
+            "ok": False, "refused": True, "destination": name,
+            "reason": f"newest snapshot failed spot-restore to staging: "
+                      f"{exc}; refusing to prune (safety rule 1)",
+            "verify": verify,
+        })
     if not spot["ok"]:
         return_refuse(args, {
             "ok": False, "refused": True, "destination": name,
