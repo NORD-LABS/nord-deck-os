@@ -1,0 +1,17 @@
+# nord-vault.install — MOSS Phase 3
+# Rules: never fail the pacman transaction, never touch user data.
+# The units are systemd USER units, shipped disabled; enabling is the
+# user's choice. Nothing here writes outside the package payload.
+
+post_install() {
+  echo "nord-vault: user units shipped disabled. Enable per-user with:"
+  echo "  systemctl --user enable --now nord-vault.timer"
+  echo "nord-vault: copy /usr/share/nord/vault/config.skeleton.json to"
+  echo "  ~/.config/nord/vault.json and configure a destination first."
+  echo "nord-vault: a Btrfs snapshot on the same disk is NOT a backup."
+  return 0
+}
+
+post_upgrade() {
+  return 0
+}
