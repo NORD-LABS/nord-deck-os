@@ -1,4 +1,6 @@
 """Offline regression tests. No real mounts or updates."""
+import sys
+sys.dont_write_bytecode = True  # never pollute profile/airootfs with __pycache__
 import pathlib
 import runpy
 import subprocess
