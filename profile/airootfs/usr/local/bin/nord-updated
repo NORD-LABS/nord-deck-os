@@ -319,9 +319,34 @@ def clear_tx_journal():
         pass
 
 
+# States that mean "a transaction was in flight" — used to detect stale
+# statuses left by a kill before the early journal existed (Crucible IV #3).
+IN_FLIGHT_STATES = (
+    "CHECKING", "VERIFYING_MANIFEST", "RESOLVING_TRANSACTION", "DOWNLOADING",
+    "VERIFYING_PACKAGES", "PREFLIGHT", "SNAPSHOTTING", "APPLYING",
+    "VERIFYING_SYSTEM", "ROLLING_BACK",
+)
+
+# Journal phases where NO system mutation has happened yet (no snapshot, no
+# pacman). Safe to reconcile automatically at startup: clean the staged dir,
+# clear the journal, report FAILED honestly.
+PRE_MUTATION_PHASES = ("PREFLIGHT", "DOWNLOADING", "VERIFYING_PACKAGES")
+
+
 def check_interrupted_on_startup():
     tx = read_tx_journal()
     if not tx:
+        st = load_state()
+        if st.get("status") in IN_FLIGHT_STATES:
+            # Crucible IV #3: never let a stale in-flight status survive a
+            # restart — an interrupted transaction must be reported, not
+            # presented as still running.
+            set_state(
+                "FAILED",
+                progress_pct=0,
+                last_error=f"Daemon restarted during '{st['status']}' with no transaction journal; treating as aborted",
+            )
+            log_event("warn", "stale_inflight_status_cleared", {"status": st.get("status")})
         return
     phase = tx.get("phase", "")
     if phase in ("SNAPSHOTTING", "APPLYING", "VERIFYING_SYSTEM", "ROLLING_BACK", "ROLLBACK_REQUIRED"):
@@ -331,6 +356,17 @@ def check_interrupted_on_startup():
             last_error=f"Unresolved transaction {tx.get('tx_id')} interrupted at {phase} (run 'nord-update recover')",
         )
         log_event("error", "interrupted_transaction_detected", tx)
+    elif phase in PRE_MUTATION_PHASES:
+        # Keep the journal: every interrupted transaction funnels through
+        # 'nord-update recover' (single reconciliation point), which performs
+        # the clean pre-mutation abort itself. Silently dropping the journal
+        # here would make recover blind again (Crucible IV #3).
+        set_state(
+            "RECOVERY_REQUIRED",
+            interrupted_transaction=True,
+            last_error=f"Transaction {tx.get('tx_id')} interrupted at {phase} before system mutation (run 'nord-update recover' to reconcile)",
+        )
+        log_event("warn", "interrupted_pre_mutation_detected", tx)
     elif phase == "REBOOT_REQUIRED":
         set_state("BOOT_PENDING", reboot_required=False)
 
@@ -887,11 +923,25 @@ def _execute_rollback_unlocked(target, tx_journal=None):
                     raise RuntimeError(
                         f"Snapshot missing in @snapshots: {target['id']} "
                         f"(checked dedicated subvolume and legacy nested path)")
+                # Crucible IV #32: the swap must be RESUMABLE. A kill between
+                # the rename and the re-snapshot leaves NO @ at all (unbootable);
+                # recovery re-entering this function must not choke on the
+                # missing @. A same-second recovery retry must also not collide
+                # with the 1s-resolution @broken-<ts> name.
+                at = top / "@"
                 broken = top / f"@broken-{ts}"
-                (top / "@").rename(broken)
-                res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
+                n = 0
+                while broken.exists():
+                    n += 1
+                    broken = top / f"@broken-{ts}-{n}"
+                if at.exists():
+                    at.rename(broken)
+                res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(at)])
                 if res.returncode != 0:
-                    broken.rename(top / "@")
+                    # Abort path: restore the pre-swap layout only when WE
+                    # renamed @ away (idempotent on re-entry).
+                    if not at.exists() and broken.exists():
+                        broken.rename(at)
                     raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
             run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
     except Exception as exc:
@@ -1171,13 +1221,11 @@ def op_apply(force_battery=False, allow_downgrade=False):
             set_state("FAILED", secure_boot_status=sb_before["status"], last_error=msg)
             raise RuntimeError(msg)
 
-        # 3. DOWNLOADING + VERIFYING_PACKAGES (Coupled staging dir — zero TOCTOU!)
-        set_state("DOWNLOADING", progress_pct=30)
-        verified_paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
-        set_state("VERIFYING_PACKAGES", progress_pct=45, bytes_transferred=raw_bytes + pkg_bytes, download_speed_kbps=speed_kbps)
-
-        # 4. SNAPSHOTTING (Mandatory verified ESP backup + Btrfs snapshot)
-        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tx_id[:4]
+        # 2.5 Journal EARLY (Crucible IV #3): a kill during DOWNLOADING or
+        # VERIFYING_PACKAGES must be detectable at next startup and the staged
+        # dir reconcilable — the journal is what names the tx_id. Previously
+        # the first write happened at SNAPSHOTTING, so pre-snapshot kills left
+        # a stale in-flight status forever and leaked the staged packages.
         journal = {
             "tx_id": tx_id,
             "source_version": src_ver,
@@ -1185,9 +1233,22 @@ def op_apply(force_battery=False, allow_downgrade=False):
             "release_seq": manifest["release_seq"],
             "channel": channel,
             "packages": [p["name"] for p in manifest["packages"]],
-            "phase": "SNAPSHOTTING",
-            "last_verified_step": "packages_verified",
+            "phase": "DOWNLOADING",
+            "last_verified_step": "manifest_and_preflight_verified",
         }
+        write_tx_journal(journal)
+
+        # 3. DOWNLOADING + VERIFYING_PACKAGES (Coupled staging dir — zero TOCTOU!)
+        set_state("DOWNLOADING", progress_pct=30)
+        verified_paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
+        journal["phase"] = "VERIFYING_PACKAGES"
+        journal["last_verified_step"] = "packages_verified"
+        write_tx_journal(journal)
+        set_state("VERIFYING_PACKAGES", progress_pct=45, bytes_transferred=raw_bytes + pkg_bytes, download_speed_kbps=speed_kbps)
+
+        # 4. SNAPSHOTTING (Mandatory verified ESP backup + Btrfs snapshot)
+        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tx_id[:4]
+        journal["phase"] = "SNAPSHOTTING"
         write_tx_journal(journal)
         set_state("SNAPSHOTTING", progress_pct=55)
         snap_info = create_snapshot_and_esp_backup(tag)
