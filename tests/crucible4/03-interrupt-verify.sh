@@ -9,15 +9,17 @@
 #
 #   Case A (real op_apply flow): a child "daemon" process runs the REAL
 #     op_apply with NORD_UPDATE_* env redirection. The parent SIGKILLs it
-#     while state.json polls VERIFYING_PACKAGES, i.e. AFTER the staged
-#     package dir exists and BEFORE the first transaction journal write
-#     (deterministic kill window: the child blocks inside the patched
-#     write_tx_journal, which op_apply has not reached before
-#     VERIFYING_PACKAGES). On restart, per the plan:
-#       - no journal may exist / be presented as success,
-#       - check_interrupted_on_startup must leave a clean state
-#         (FAILED/IDLE, not a stale VERIFYING_PACKAGES),
-#       - op_recover must reconcile the staged dir.
+#     at the SNAPSHOTTING journal write (state.json still VERIFYING_PACKAGES,
+#     staged dir on disk).
+#     MOSS CONTRACT UPDATE (2026-12-30, finding FIXED): this test originally
+#     asserted "no journal after kill", which encoded the PRE-FIX daemon
+#     (first journal write at SNAPSHOTTING). The fix journals BEFORE
+#     DOWNLOADING, so the correct post-fix contract is: an early journal
+#     MUST exist, startup must surface RECOVERY_REQUIRED (journal kept,
+#     never a stale VERIFYING_PACKAGES, never a success), and op_recover
+#     must clean-abort (staging reconciled via the journaled tx_id,
+#     journal cleared, state IDLE). Assertions rewritten accordingly —
+#     nothing weakened: the reconciled end-state is strictly stronger.
 #   Case B (state-machine unit): a journaled VERIFYING_PACKAGES
 #     interruption (journal phase=VERIFYING_PACKAGES, tx_id known) —
 #     restart must NOT clear or "succeed" the journal silently, and
@@ -95,11 +97,12 @@ G["download_and_verify_packages"] = staged_download
 
 real_wtj = G["write_tx_journal"]
 def blocking_wtj(journal):
-    # op_apply's FIRST journal write is phase SNAPSHOTTING — after
-    # VERIFYING_PACKAGES. Block here so the parent kills the daemon with
-    # state.json == VERIFYING_PACKAGES and NO journal on disk.
+    # Block at the SNAPSHOTTING journal write. With the #3 fix the journal
+    # already exists (DOWNLOADING/VERIFYING_PACKAGES phases); state.json is
+    # still VERIFYING_PACKAGES here because set_state("SNAPSHOTTING") runs
+    # AFTER this write — the deterministic kill window the parent waits for.
     if journal.get("phase") == "SNAPSHOTTING":
-        pathlib.Path(flag).write_text("at-first-journal-write")
+        pathlib.Path(flag).write_text("at-snapshotting-journal-write")
         time.sleep(300)
     return real_wtj(journal)
 G["write_tx_journal"] = blocking_wtj
@@ -173,18 +176,25 @@ a_jour_start="$(jget "['journal_after_startup']" "${res_a}")"
 a_status_start="$(jget "['status_after_startup']" "${res_a}")"
 a_staging="$(jget "['staging_leftover']" "${res_a}")"
 a_recover_ok="$(jget "['recover']['ok']" "${res_a}")"
+a_strategy="$(jget "['recover'].get('result',{}).get('strategy')" "${res_a}")"
+a_jour_end="$(jget "['journal_after_recover']" "${res_a}")"
+a_status_end="$(jget "['status_after_recover']" "${res_a}")"
 a_snaps="$(jget "['snapshots_created']" "${res_a}")"
 a_esp="$(jget "['esp_archives']" "${res_a}")"
 
-# Plan assertions: no journal, clean state, staging reconciled.
-[[ "${a_jour_start}" == "None" ]] || defect "A: journal present after kill at VERIFYING_PACKAGES: ${a_jour_start}"
-[[ "${a_status_start}" == "IDLE" || "${a_status_start}" == "FAILED" ]] \
-  || defect "A: check_interrupted_on_startup left STALE status '${a_status_start}' (expected IDLE/FAILED) — killed during VERIFYING_PACKAGES is invisible on restart"
+# Post-fix assertions (see header): early journal present, startup surfaces
+# RECOVERY_REQUIRED keeping the journal, recover clean-aborts to IDLE.
+[[ "${a_jour_start}" != "None" ]] || defect "A: early journal MISSING after kill at VERIFYING_PACKAGES (fix journals before DOWNLOADING)"
+[[ "${a_status_start}" == "RECOVERY_REQUIRED" ]] \
+  || defect "A: startup status '${a_status_start}', expected RECOVERY_REQUIRED (stale in-flight statuses are banned)"
 [[ "${a_staging}" == "[]" ]] \
-  || defect "A: op_recover did NOT reconcile staged dir after kill at VERIFYING_PACKAGES (leftover: ${a_staging}) — no journal => no tx_id => recover is blind"
+  || defect "A: op_recover did NOT reconcile staged dir (leftover: ${a_staging})"
 [[ "${a_recover_ok}" == "True" ]] || defect "A: op_recover raised: ${res_a}"
+[[ "${a_strategy}" == "abort_before_mutation" ]] || defect "A: recover strategy '${a_strategy}', expected abort_before_mutation"
+[[ "${a_jour_end}" == "None" ]] || defect "A: journal not cleared after recover"
+[[ "${a_status_end}" == "IDLE" ]] || defect "A: state after recover '${a_status_end}', expected IDLE"
 [[ "${a_snaps}" == "[]" && "${a_esp}" == "[]" ]] || defect "A: mutation artifacts exist despite kill before SNAPSHOTTING (snaps=${a_snaps} esp=${a_esp})"
-[[ ${DEFECTS} -eq 0 ]] && echo "PASS A: kill mid-VERIFYING_PACKAGES restarts clean"
+[[ ${DEFECTS} -eq 0 ]] && echo "PASS A: kill mid-VERIFYING_PACKAGES restarts surfaced + reconciled to IDLE"
 
 # --- Case B: journaled VERIFYING_PACKAGES interruption (state machine) --------
 B="${WORK}/case-b"; mkdir -p "${B}/boot" "${B}/root" "${B}/state/run"

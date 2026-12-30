@@ -1,7 +1,7 @@
 # CRUCIBLE IV — INTERRUPT-VERIFY FINDING (scenario 3, journal coverage gap)
 
-Status: **OPEN — defect confirmed, test deliberately RED**
-(PHOENIX-SAFETY-MODEL M6: assertions are never weakened to go green).
+Status: **FIXED 2026-12-30** (moss/phoenix-sage-hotfix `eddccce`: early journal + RECOVERY_REQUIRED surfacing for pre-mutation phases; resumable @ swap + unique @broken-N names for the rollback path). Tests 03/04/32 updated to the post-fix contract (documented in-test) and now GREEN. Original finding kept below for the record.
+
 Component: `profile/airootfs/usr/local/bin/nord-updated`
 (`op_apply`, `check_interrupted_on_startup`, `op_recover`).
 Reproducer: `tests/crucible4/03-interrupt-verify.sh` (sandboxed/offline;

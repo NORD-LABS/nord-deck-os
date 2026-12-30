@@ -8,12 +8,17 @@
 # labelled honestly.
 #
 #   Case A: SIGKILL the child "daemon" process during PREFLIGHT.
+#     Journal is written only AFTER preflight passes (#3 fix), so a
+#     preflight kill leaves NO journal: startup must clear the stale
+#     in-flight status to FAILED, recover is a clean no-op.
 #   Case B: SIGKILL it during DOWNLOADING (partial staged dir on disk).
-# For both, per the plan:
-#   - no snapshot dir / snapshot may exist,
-#   - no ESP archive may exist,
-#   - no journal may exist,
-#   - op_recover must be a clean no-op (no rollback, no mutation).
+#     MOSS CONTRACT UPDATE (2026-12-30, finding FIXED): with the #3 fix the
+#     journal is written BEFORE DOWNLOADING, so the old "no journal /
+#     recover no-op" assertion encoded the PRE-FIX defect. Correct contract:
+#     early journal present, startup surfaces RECOVERY_REQUIRED (journal
+#     kept), recover clean-aborts (staging reconciled via journaled tx_id,
+#     journal cleared, state IDLE).
+# For both: no snapshot dir and no ESP archive may ever exist.
 #
 # Observation (cross-reference): like scenario 3, the stale pre-snapshot
 # status (PREFLIGHT/DOWNLOADING) survives the restart — same root cause
@@ -170,20 +175,32 @@ run_case() {  # <label> <killpoint> <expected_state_at_kill>
   st_start="$(jget "['status_after_startup']" "${res}")"
   staging="$(jget "['staging_leftover']" "${res}")"
 
-  [[ "${j_start}" == "None" ]] || defect "${label}: journal exists after pre-snapshot kill: ${j_start}"
   [[ "${snaps}" == "[]" ]] || defect "${label}: snapshot exists after pre-snapshot kill: ${snaps}"
   [[ "${esp}" == "[]" ]] || defect "${label}: ESP archive exists after pre-snapshot kill: ${esp}"
   [[ "${rec_ok}" == "True" ]] || defect "${label}: op_recover raised: ${res}"
-  [[ "${strategy}" == "no_journal_lock_reconciled" ]] \
-    || defect "${label}: recover strategy was '${strategy}', expected clean no-op (no_journal_lock_reconciled)"
-  [[ "${j_end}" == "None" ]] || defect "${label}: journal appeared during recover: ${j_end}"
-  # Observation only (scenario-3 root cause): stale pre-snapshot status.
-  if [[ "${st_start}" == "${expected}" ]]; then
-    echo "${label} NOTE: stale status '${st_start}' survives restart (see CRUCIBLE-IV-INTERRUPT-VERIFY-FINDING.md)"
-    [[ "${killpoint}" != "downloading" || "${staging}" == "[]" ]] || \
-      echo "${label} NOTE: partial staged dir survives recover (leftover: ${staging}) — same root cause"
+  if [[ "${killpoint}" == "preflight" ]]; then
+    # Unjournaled contract (journal is written only after preflight passes).
+    [[ "${j_start}" == "None" ]] || defect "${label}: journal exists after preflight kill: ${j_start}"
+    [[ "${st_start}" == "FAILED" || "${st_start}" == "IDLE" ]] \
+      || defect "${label}: stale in-flight status '${st_start}' survived restart (expected FAILED)"
+    [[ "${strategy}" == "no_journal_lock_reconciled" ]] \
+      || defect "${label}: recover strategy was '${strategy}', expected clean no-op (no_journal_lock_reconciled)"
+    [[ "${j_end}" == "None" ]] || defect "${label}: journal appeared during recover: ${j_end}"
+    echo "PASS ${label}: kill during ${expected} -> stale status cleared, no mutation artifacts, recover no-op"
+  else
+    # Journaled contract (early journal — the #3 fix).
+    local st_end
+    st_end="$(jget "['status_after_recover']" "${res}")"
+    [[ "${j_start}" != "None" ]] || defect "${label}: early journal MISSING after ${killpoint} kill (fix journals before DOWNLOADING)"
+    [[ "${st_start}" == "RECOVERY_REQUIRED" ]] \
+      || defect "${label}: startup status '${st_start}', expected RECOVERY_REQUIRED"
+    [[ "${strategy}" == "abort_before_mutation" ]] \
+      || defect "${label}: recover strategy was '${strategy}', expected abort_before_mutation"
+    [[ "${staging}" == "[]" ]] || defect "${label}: staged dir not reconciled (leftover: ${staging})"
+    [[ "${j_end}" == "None" ]] || defect "${label}: journal not cleared after recover"
+    [[ "${st_end}" == "IDLE" ]] || defect "${label}: state after recover '${st_end}', expected IDLE"
+    echo "PASS ${label}: kill during ${expected} -> journaled, surfaced, reconciled to IDLE"
   fi
-  echo "PASS ${label}: kill during ${expected} -> no snapshot, no ESP archive, recover is a clean no-op"
 }
 
 echo "=== Crucible IV / scenario 4: interrupt pre-snapshot (sandboxed) ==="

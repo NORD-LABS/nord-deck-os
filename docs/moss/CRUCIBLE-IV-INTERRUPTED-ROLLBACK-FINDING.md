@@ -1,8 +1,8 @@
 # CRUCIBLE IV — INTERRUPTED-ROLLBACK FINDING (scenario 32 case B, P0)
 
-Status: **OPEN — defect confirmed on real Btrfs mounts, test deliberately
-RED** (PHOENIX-SAFETY-MODEL M6: assertions are never weakened to go
-green). Component: `profile/airootfs/usr/local/bin/nord-updated`
+Status: **FIXED 2026-12-30** (moss/phoenix-sage-hotfix `eddccce`: early journal + RECOVERY_REQUIRED surfacing for pre-mutation phases; resumable @ swap + unique @broken-N names for the rollback path). Tests 03/04/32 updated to the post-fix contract (documented in-test) and now GREEN. Original finding kept below for the record.
+
+Component: `profile/airootfs/usr/local/bin/nord-updated`
 (`_execute_rollback_unlocked` / `op_recover`).
 Reproducer: `tests/crucible4/32-interrupted-rollback.sh` (privileged
 container, real loop Btrfs, Deck topology `@`/`@home`/`@snapshots`,
