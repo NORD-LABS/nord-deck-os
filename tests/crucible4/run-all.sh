@@ -92,6 +92,7 @@ echo "run-all: crucible4 started ${TS} (root=${HOST_ROOT} kvm=${HOST_KVM} docker
 
 run_scenario "03"       "interrupt-verify"       0  300  bash "${C4_DIR}/03-interrupt-verify.sh"
 run_scenario "04"       "interrupt-pre-snapshot" 0  300  bash "${C4_DIR}/04-interrupt-pre-snapshot.sh"
+run_scenario "06"       "interrupt-pacman"       1  1800 bash "${C4_DIR}/06-interrupt-pacman.sh"
 run_scenario "07"       "mount-exception"        0  300  python3 "${C4_DIR}/07-mount-exception.py"
 run_scenario "10"       "held-mount"             1  1200 bash "${C4_DIR}/10-held-mount.sh"
 run_scenario "14"       "bind-mount"             1  1200 bash "${C4_DIR}/14-bind-mount.sh"
