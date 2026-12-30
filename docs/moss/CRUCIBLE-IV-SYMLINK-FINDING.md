@@ -1,10 +1,16 @@
 # CRUCIBLE IV — SYMLINK FINDING (scenario 15, P0)
 
-Status: **REAL DEFECT, confirmed on real Btrfs mounts, 2026-12-30.**
-Component: `profile/airootfs/usr/local/bin/nord-updated` (branch `moss/crucible-iv`).
-Reproducer: `tests/crucible4/15-symlink.sh` — asserts the SAFE behaviour and is
-deliberately **red until the daemon is fixed** (PHOENIX-SAFETY-MODEL M6:
-assertions are never weakened to go green).
+Status: **FIXED 2026-12-30** — defect confirmed on real Btrfs mounts, fix
+committed on `moss/phoenix-sage-hotfix` (`require_daemon_path()` guards at
+every mutation/read site + `verify_esp_archive` symlink refusal +
+`esp-backups` mode 0700), merged into `moss/crucible-iv`; reproducer now
+**GREEN** (`S15_EXIT=0`: symlinked SNAP_DIR and ESP_BACKUP_DIR both refused
+before any mutation). Offline battery: `test-sage-home.py` DaemonPaths 5/5.
+Component: `profile/airootfs/usr/local/bin/nord-updated`.
+Reproducer: `tests/crucible4/15-symlink.sh` — asserts the SAFE behaviour
+(PHOENIX-SAFETY-MODEL M6: assertions are never weakened to go green).
+
+## Original finding (kept for the record)
 
 ## Defect: `ESP_BACKUP_DIR` symlink is followed — ESP backup written outside the expected root
 
@@ -90,4 +96,5 @@ verified **not a symlink** with a **realpath containment check**.
 3. Apply the same resolve-and-reject in `enforce_snapshot_retention()` /
    `list_snapshots()` so retention can never unlink through a symlink.
 
-Until that lands, `tests/crucible4/15-symlink.sh` stays red as the guard.
+All three recommendations landed in the fix; `tests/crucible4/15-symlink.sh`
+is green as the standing regression guard.
