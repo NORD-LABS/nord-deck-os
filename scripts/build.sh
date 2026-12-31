@@ -208,6 +208,11 @@ sed -e "/^\\[options\\]$/a GPGDir = $keys" \
 
 if (( DEV_UNSIGNED )); then
   sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
+  # Dev ISO: the staged offline repo also carries locally-built AUR packages
+  # whose .sig comes from a local "Unknown Packager" key that is not in any
+  # keyring — pacstrap dies on it ("required key missing"). A dev-unsigned
+  # ISO accepts them explicitly (documented dev artifact only).
+  sed -i 's|^SigLevel = Optional$|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
 fi
 
 mkarchiso -v -C "$tmp/pacman.conf" -w "${WORK}" -o "${OUT}" "${PROFILE}"
