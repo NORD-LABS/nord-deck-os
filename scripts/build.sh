@@ -213,6 +213,16 @@ if (( DEV_UNSIGNED )); then
   # keyring — pacstrap dies on it ("required key missing"). A dev-unsigned
   # ISO accepts them explicitly (documented dev artifact only).
   sed -i 's|^SigLevel = Optional$|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
+  # The LIVE image's own pacman.conf (used by nord-install's pacstrap and
+  # copied to the installed system) also requires a signed nord-local DB,
+  # which a dev build does not have. Patch it in place for the duration of
+  # the build and restore it afterwards (tracked file, never committed).
+  NORD_IMG_CONF="${PROFILE}/airootfs/usr/share/nord/pacman.conf"
+  if [[ -f "${NORD_IMG_CONF}" ]]; then
+    cp -a "${NORD_IMG_CONF}" "${NORD_IMG_CONF}.moss-bak"
+    trap 'mv -f "${NORD_IMG_CONF}.moss-bak" "${NORD_IMG_CONF}" 2>/dev/null || true' EXIT
+    sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "${NORD_IMG_CONF}"
+  fi
 fi
 
 mkarchiso -v -C "$tmp/pacman.conf" -w "${WORK}" -o "${OUT}" "${PROFILE}"
