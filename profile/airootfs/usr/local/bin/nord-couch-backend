@@ -19,12 +19,17 @@ Grounding (see docs/bluetooth-wake-brief.md and docs/hdmi-cec-brief.md):
   cec-ctl (v4l-utils). No CEC adapter found => "not-detected". CEC support
   of any specific dock or TV is never claimed without physical validation.
 
-Capability states (shared schema for the QML frontend):
-  supported | unsupported | not-detected | disabled | enabled |
-  validation-required
+Capability states (shared schema for the QML frontend — exactly five):
+  not-detected | unsupported | disabled | enabled | validation-required
+Anything not physically validated is reported as "validation-required"
+or an honest "unknown" (presence fields), never implied to work.
 
 Everything is opt-in: the shipped default config has enabled=false.
+Experimental features (bluetooth wake, HDMI-CEC) stay OFF unless
+explicitly enabled; the status payload surfaces this under
+"experimental" (see docs/moss/COUCH-2.md).
 """
+SCHEMA_VERSION = "2.0"
 import json
 import os
 import pathlib
@@ -97,6 +102,24 @@ def save_conf(conf):
     tmp = CONF_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(conf, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(CONF_PATH)
+
+
+def load_state():
+    """Merged runtime state (/run/nord-couch.json): cec_actions + wake_armed."""
+    if STATE_PATH.is_file():
+        try:
+            return json.loads(STATE_PATH.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state):
+    try:
+        STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        STATE_PATH.write_text(json.dumps(state))
+    except OSError:
+        pass
 
 
 # --------------------------------------------------------------------------
@@ -229,10 +252,26 @@ def set_wake_allowed(mac, enable):
     return True, ""
 
 
+def bt_adapter_powered(hci):
+    """Adapter Powered property: True / False / None (BlueZ unavailable)."""
+    rc, val, _ = run_cmd([
+        "busctl", "get-property", "org.bluez", f"/org/bluez/{hci}",
+        "org.bluez.Adapter1", "Powered",
+    ], timeout=5)
+    if rc != 0 or not val:
+        return None
+    if val.endswith("true"):
+        return True
+    if val.endswith("false"):
+        return False
+    return None
+
+
 def bluetooth_wake_status(conf):
     adapters = bt_adapters()
     bt_conf = conf["bluetooth_wake"]
     devices = bt_devices_bluez() if adapters else []
+    bluez_available = devices is not None
     if devices is None:
         devices = []
     usb_dev = bt_usb_device(adapters[0]) if adapters else None
@@ -253,15 +292,32 @@ def bluetooth_wake_status(conf):
             dev["wake_state"] = "disabled"          # capable, user has not opted in
         else:
             dev["wake_state"] = "disabled"
+    # Section aggregate over the shared 5-state vocabulary.
+    if not adapters:
+        agg = "not-detected"
+    elif not bt_conf["enabled"]:
+        agg = "disabled"
+    elif any(d["wake_state"] == "enabled" for d in devices):
+        agg = "enabled"
+    elif devices and all(d["wake_state"] == "unsupported" for d in devices):
+        agg = "unsupported"
+    elif any(d["wake_state"] == "validation-required" for d in devices):
+        agg = "validation-required"
+    else:
+        agg = "disabled"   # capable path, nothing armed
     return {
+        "state": agg,
         "master_enabled": bt_conf["enabled"],
+        "bluez_available": bluez_available,
         "adapters": adapters,
         "adapter_usb_device": usb_dev,
         "usb_wakeup_chain": [{"node": n, "wakeup": s} for n, s in chain],
         "devices": devices,
         "note": "BR/EDR HID controllers are wake candidates; BLE controllers "
                 "are 'validation-required' (Valve known issue on Deck LCD). "
-                "No hardware validation performed yet.",
+                "BlueZ defaults WakeAllowed=true for bonded HID devices — "
+                "arm-wake clears it on every controller the user has not "
+                "explicitly opted in. No hardware validation performed yet.",
     }
 
 
@@ -337,12 +393,9 @@ def hdmi_cec_status(conf):
 class CecRateLimiter:
     def __init__(self, max_per_minute):
         self.max = max_per_minute
-        self.events = []
-        if STATE_PATH.is_file():
-            try:
-                self.events = json.loads(STATE_PATH.read_text()).get("cec_actions", [])
-            except Exception:
-                self.events = []
+        self.events = load_state().get("cec_actions", [])
+        if not isinstance(self.events, list):
+            self.events = []
 
     def allow(self):
         now = time.time()
@@ -350,11 +403,9 @@ class CecRateLimiter:
         if len(self.events) >= self.max:
             return False
         self.events.append(now)
-        try:
-            STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            STATE_PATH.write_text(json.dumps({"cec_actions": self.events}))
-        except OSError:
-            pass
+        state = load_state()
+        state["cec_actions"] = self.events
+        save_state(state)
         return True
 
 
@@ -407,6 +458,156 @@ def cec_action(conf, action):
 
 
 # --------------------------------------------------------------------------
+# Couch 2.0 aggregation (nord-couch status --json)
+# --------------------------------------------------------------------------
+
+def display_outputs():
+    """DRM connectors from sysfs. Honest 'unknown' when sysfs is absent."""
+    outputs = []
+    drm = SYSFS_ROOT / "class/drm"
+    if drm.is_dir():
+        for entry in sorted(drm.iterdir()):
+            if "-" not in entry.name:
+                continue  # skip the cardN nodes themselves
+            st_file = entry / "status"
+            if not st_file.exists():
+                continue
+            try:
+                status = st_file.read_text().strip()
+            except OSError:
+                status = "unknown"
+            modes = []
+            mf = entry / "modes"
+            if mf.is_file():
+                try:
+                    modes = [l.strip() for l in
+                             mf.read_text().splitlines() if l.strip()]
+                except OSError:
+                    pass
+            connector = entry.name.split("-", 1)[1]
+            outputs.append({
+                "connector": entry.name,
+                "status": status,
+                "preferred_mode": modes[0] if modes else None,
+                "internal": connector.startswith("eDP"),
+                "provenance": str(entry),
+            })
+    return outputs
+
+
+def dock_status(outputs=None):
+    """Dock/dongle presence, inferred from external DRM connectors.
+
+    [INFERENCE] The Deck's only external video path is USB-C DP alt mode,
+    so a connected external connector implies a dock or dongle. The dock
+    *model* is never identified and no compatibility is claimed.
+    """
+    drm = SYSFS_ROOT / "class/drm"
+    if not drm.is_dir():
+        return {"state": "unknown",
+                "detail": "DRM sysfs absent — cannot detect the display chain",
+                "provenance": str(drm)}
+    outputs = display_outputs() if outputs is None else outputs
+    connected = [o for o in outputs
+                 if not o["internal"] and o["status"] == "connected"]
+    if connected:
+        return {
+            "state": "detected",
+            "connectors": [o["connector"] for o in connected],
+            "detail": "external display output connected via USB-C (dock or "
+                      "dongle) — inference; dock model not identified, no "
+                      "compatibility claimed",
+            "provenance": "sysfs /sys/class/drm connector status",
+        }
+    return {"state": "not-detected",
+            "detail": "no external display output connected",
+            "provenance": "sysfs /sys/class/drm connector status"}
+
+
+def dock_present():
+    return dock_status().get("state") == "detected"
+
+
+def controllers_status():
+    """Paired BT controller count. 'unknown' when BlueZ is unavailable."""
+    if not bt_adapters():
+        return {"count": 0, "state": "not-detected",
+                "detail": "no Bluetooth adapter",
+                "provenance": "sysfs /sys/class/bluetooth"}
+    devices = bt_devices_bluez()
+    if devices is None:
+        return {"count": None, "state": "unknown",
+                "detail": "BlueZ unavailable on D-Bus",
+                "provenance": "D-Bus org.bluez"}
+    paired = [d for d in devices if d.get("paired")]
+    return {"count": len(paired), "state": "detected" if paired else "not-detected",
+            "detail": f"{len(paired)} paired device(s) via BlueZ",
+            "provenance": "D-Bus org.bluez (busctl GetManagedObjects)"}
+
+
+def wake_armed_status(conf):
+    """Last arm-wake result, persisted in the runtime state file."""
+    rec = load_state().get("wake_armed")
+    base = {"provenance": f"{STATE_PATH} (written by arm-wake)"}
+    if not isinstance(rec, dict):
+        base.update({
+            "state": "disabled" if not conf["bluetooth_wake"]["enabled"]
+                     else "unknown",
+            "detail": "never armed" if conf["bluetooth_wake"]["enabled"]
+                      else "master switch off",
+        })
+        return base
+    base.update(rec)
+    return base
+
+
+def record_wake_armed(armed, reason=None, nodes=None, disarmed=None):
+    state = load_state()
+    state["wake_armed"] = {
+        "state": "enabled" if armed else "disabled",
+        "reason": reason,
+        "nodes": nodes or [],
+        "disarmed_non_opted": disarmed or [],
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    save_state(state)
+
+
+def experimental_status(conf):
+    """Experimental features posture — shipped OFF, opt-in only."""
+    bt = conf["bluetooth_wake"]
+    cec = conf["hdmi_cec"]
+    return {
+        "bluetooth_wake": {
+            "experimental": True, "shipped_default": "off",
+            "enabled": bool(bt["enabled"]),
+        },
+        "hdmi_cec": {
+            "experimental": True, "shipped_default": "off",
+            "tv_power": bool(cec["tv_power"]),
+            "tv_standby": bool(cec["tv_standby"]),
+            "remote_input": bool(cec["remote_input"]),
+        },
+        "rule": "Experimental features stay OFF unless explicitly enabled "
+                "and are never advertised as working on untested hardware.",
+    }
+
+
+def aggregate_status(conf):
+    outputs = display_outputs()
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "bluetooth_wake": bluetooth_wake_status(conf),
+        "hdmi_cec": hdmi_cec_status(conf),
+        "dock": dock_status(outputs),
+        "display_outputs": outputs,
+        "controllers": controllers_status(),
+        "wake_armed": wake_armed_status(conf),
+        "experimental": experimental_status(conf),
+    }
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -418,23 +619,54 @@ def main():
     cmd = sys.argv[1]
 
     if cmd == "status":
-        print(json.dumps({
-            "bluetooth_wake": bluetooth_wake_status(conf),
-            "hdmi_cec": hdmi_cec_status(conf),
-        }, indent=2, ensure_ascii=False))
+        # "--json" accepted for the nord-couch wrapper; output is always JSON.
+        print(json.dumps(aggregate_status(conf), indent=2, ensure_ascii=False))
         return
 
     if cmd == "arm-wake":
         # Re-arm USB wakeup before suspend (invoked by systemd-sleep hook).
-        if not conf["bluetooth_wake"]["enabled"]:
+        bt = conf["bluetooth_wake"]
+        if not bt["enabled"]:
+            record_wake_armed(False, reason="master switch off")
             print(json.dumps({"armed": False, "reason": "master switch off"}))
             return
+        if bt.get("only_when_docked") and not dock_present():
+            record_wake_armed(False, reason="only_when_docked: no external display connected")
+            print(json.dumps({"armed": False,
+                              "reason": "only_when_docked: no external display connected"}))
+            return
         changed = []
+        skipped = []
         for hci in bt_adapters():
+            if bt.get("respect_bt_powered"):
+                powered = bt_adapter_powered(hci)
+                if powered is False:
+                    skipped.append(hci)
+                    log_event("info", "wake_arm_skipped",
+                              {"adapter": hci, "reason": "adapter powered off"})
+                    continue
+                # None (unknown) -> proceed; logged by absence, never overclaimed.
             usb = bt_usb_device(hci)
             changed.extend(arm_usb_wakeup(usb, enable=True))
-        log_event("info", "wake_armed", {"nodes": changed})
-        print(json.dumps({"armed": True, "nodes": changed}))
+        # BlueZ defaults WakeAllowed=true for bonded HID devices: clear it on
+        # every controller the user has NOT explicitly opted in, so the
+        # wake-allowed set is exactly the user's opt-in set.
+        disarmed = []
+        devices = bt_devices_bluez() or []
+        for dev in devices:
+            pref = bt["controllers"].get(dev["mac"], {})
+            if dev.get("wake_allowed") and not pref.get("wake_allowed", False):
+                ok, _ = set_wake_allowed(dev["mac"], False)
+                if ok:
+                    disarmed.append(dev["mac"])
+        if disarmed:
+            log_event("info", "wake_disarmed_non_opted", {"macs": disarmed})
+        log_event("info", "wake_armed",
+                  {"nodes": changed, "skipped_adapters": skipped})
+        record_wake_armed(True, nodes=changed, disarmed=disarmed)
+        print(json.dumps({"armed": True, "nodes": changed,
+                          "skipped_adapters": skipped,
+                          "disarmed_non_opted": disarmed}))
         return
 
     if cmd == "wake" and len(sys.argv) >= 4:

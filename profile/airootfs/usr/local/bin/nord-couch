@@ -1,0 +1,16 @@
+#!/bin/bash
+# NØRD DECK OS — Project Couch: single aggregation entry point.
+# Thin wrapper over nord-couch-backend (which enforces all opt-ins).
+# Everything is reported with state + provenance; nothing is advertised
+# as working on untested hardware (see docs/moss/COUCH-2.md).
+BACKEND=/usr/local/bin/nord-couch-backend
+case "${1:-status}" in
+  status)
+    shift 2>/dev/null || true
+    exec "$BACKEND" status "$@"
+    ;;
+  *)
+    echo "usage: nord-couch status [--json]" >&2
+    exit 2
+    ;;
+esac

@@ -1,7 +1,7 @@
 # Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
 pkgname=nord-core
-pkgver=0.4.0alpha1
-pkgrel=2
+pkgver=0.4.0alpha2
+pkgrel=1
 pkgdesc="NØRD DECK OS core hardware backends, adaptive profiles, preferences, and controller input"
 arch=('any')
 url="https://github.com/NORD-LABS/nord-deck-os"
@@ -15,7 +15,7 @@ source=()
 package() {
   local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
   # Core backend daemons / helpers
-  for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle nord-couch-backend; do
+  for bin in nord-prefs nord-core-backend nord-desktop-status nord-adaptive-profile nord-deck-input nord-osk-toggle nord-couch-backend nord-couch; do
     install -Dm0755 "${root}/usr/local/bin/${bin}" "${pkgdir}/usr/local/bin/${bin}"
   done
   # Project Couch: suspend re-arm hook + udev rule (both no-ops unless user opted in)
