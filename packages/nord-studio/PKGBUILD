@@ -1,0 +1,17 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-studio
+pkgver=0.5.0alpha1
+pkgrel=1
+pkgdesc="NØRD Studio — Deck personalization backend (presets, themes, WCAG-checked accents)"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python')
+# theme.json is user-owned state in ~/.config/nord/ — never shipped, never
+# clobbered on upgrade (same contract as desktop.json; spec §3.3).
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -Dm0755 "${root}/usr/local/bin/nord-studio" "${pkgdir}/usr/local/bin/nord-studio"
+}
