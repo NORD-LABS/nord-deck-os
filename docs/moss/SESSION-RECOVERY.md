@@ -1,10 +1,10 @@
 # MOSS SESSION RECOVERY — resume guide (update continuously)
 
-Last updated: 2026-12-30 23:45 EST by Hermes (kimi-k3).
+Last updated: 2026-12-31 00:45 EST by Hermes (kimi-k3).
 
 ## Current state
 
-- **Current branch:** `moss/crucible-iv` @ 571e8ee (pushed).
+- **Current branch:** `moss/crucible-iv` @ 077d38e (pushed). Matrice 17/17.
 - **Branches (all pushed):**
   - `moss/phoenix-sage-hotfix` @ eddccce — Codex fix + hotfix 0.4.0alpha2-1
     + require_daemon_path (Crucible #15) + early journal (#3) + resumable
@@ -16,12 +16,12 @@ Last updated: 2026-12-30 23:45 EST by Hermes (kimi-k3).
   - `moss/recovery` @ 565a3c9 — Recovery 2.0 backend (audit 20 OK/4 FIXED,
     engine hardened, 9/9 tests). PR #29.
   - Draft PRs: #24 phoenix, #25 crucible-iv, #26 vault, #27 aurora-4,
-    #28 oled, #29 recovery.
+    #28 oled, #29 recovery, #30 library, #31 remote, #32 velocity-iv.
   - `moss/nord-vault` @ 976c66c — Vault backend complete (unit 13/13,
     integration real restic PASS).
   - `moss/aurora-4` @ 1fe7307 — Moss design system (WCAG-verified palette).
   - `moss/oled-preparation` @ 679c54b — nord-hwcap + OLED doc (20/20 fixtures).
-- **Worktrees:** ~/nord-deck-os-wt/{vault,aurora,oled,phoenix,recovery,library}
+- **Worktrees:** ~/nord-deck-os-wt/{vault,aurora,oled,phoenix,recovery,library,remote,velocity}
 - **Phase:** 2 core DONE (matrix 9/9; remaining: #6,16,18,22,36-39 P1/P2).
   Phases 3/4 backends done (UIs TODO). Phases 7/12 started. Next: 5/6/8.
 
@@ -69,14 +69,13 @@ Last updated: 2026-12-30 23:45 EST by Hermes (kimi-k3).
 
 ## Next actions (priority order)
 
-1. Remaining Crucible IV scenarios: #3, #4, #6, #10, #16, #18, #22, #32,
-   #36-39 + runner tests/crucible4/run-all.sh (see CRUCIBLE-IV-PLAN.md).
-2. Phase 4: audit Codex recovery tooling on moss/recovery → Recovery 2.0.
-3. Vault follow-ups: nord-update pre-update backup gate (P1-7), Vault UI
-   (Aurora phase), remote destinations (explicit opt-in, not implemented).
-4. Phases 5/6/8: Library, Remote, Studio.
-5. 500 GiB full-scale mklibrary run + visual QA (Phase 16) need a longer
-   window; ISO build (Phase 15) gated on P0/P1 completion.
+1. Phases 8/10/11: Studio, Couch 2.0, Field (docs + backends, same
+   delegation pattern as remote/velocity).
+2. Phase 17: CI wiring for tests/crucible4/run-all.sh.
+3. Phase 15: Moss experimental ISO (gate: P0/P1 — nearly met).
+4. Phase 16: visual QA in TCG VM (aurora apps screenshots).
+5. Vault follow-ups: pre-update backup gate (P1-7), Vault UI.
+6. MOSS-FINAL-REPORT.md once the above lands.
 
 ## Decisions needed from owner (do not block on these)
 
