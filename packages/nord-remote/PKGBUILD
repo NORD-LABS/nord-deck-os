@@ -1,0 +1,19 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-remote
+pkgver=0.5.0alpha1
+pkgrel=1
+pkgdesc="NØRD DECK OS NØRD Remote — unified launcher for Moonlight/Chiaki streaming clients (never reimplements protocols)"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python')
+optdepends=(
+  'moonlight-qt: GameStream/Sunshine client (stream FROM your own PC)'
+  'chiaki: PlayStation Remote Play client'
+)
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -Dm0755 "${root}/usr/local/bin/nord-remote" "${pkgdir}/usr/local/bin/nord-remote"
+}

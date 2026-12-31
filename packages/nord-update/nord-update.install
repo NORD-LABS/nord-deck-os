@@ -1,0 +1,22 @@
+# nord-update.install — Sage hotfix v0.4.0-alpha.2
+# Rules: never fail the pacman transaction, never touch user data.
+
+post_upgrade() {
+  # Purge staged package downloads produced by the vulnerable daemon
+  # (<= 0.4.0alpha1-2). Staged dirs are daemon-owned, re-downloadable
+  # scratch — NOT user data. Guarded per docs/moss/PHOENIX-SAFETY-MODEL.md
+  # M3: act only if the staging root exists, is not a symlink, and is not
+  # a mountpoint. Deletion is limited to its immediate children.
+  local staging="/var/lib/nord-update/verified-pkgs"
+  if [ -d "${staging}" ] && [ ! -L "${staging}" ] \
+     && ! findmnt -M "${staging}" >/dev/null 2>&1; then
+    find "${staging}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+    echo "nord-update: purged pre-hotfix staged downloads (Sage hotfix)" >&2
+  fi
+  return 0
+}
+
+post_install() {
+  post_upgrade
+  return 0
+}
