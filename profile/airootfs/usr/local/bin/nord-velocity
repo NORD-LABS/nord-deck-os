@@ -635,7 +635,7 @@ def cmd_profile_apply(args):
         sess_p.write_text(json.dumps(session, indent=2), encoding="utf-8")
     except OSError:
         session["state_warning"] = "session state persist failed; restore will not be possible"
-    session["applied"] = bool(applied)
+    session["success"] = bool(applied)
     session["session_file"] = str(sess_p)
     print(json.dumps(session, indent=2))
 
