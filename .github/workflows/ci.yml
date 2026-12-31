@@ -93,6 +93,14 @@ jobs:
       - name: Multichannel repository preservation test
         run: ./tests/test-multichannel-publish.sh
 
+      - name: Phoenix mount-safety offline tests (Sage regression + symlink guards)
+        run: python3 ./tests/test-sage-home.py
+
+      - name: Crucible IV offline units (mount exceptions + mklibrary)
+        run: |
+          python3 ./tests/crucible4/07-mount-exception.py
+          python3 ./tests/crucible4/test-mklibrary.py
+
       - name: Phase 5 & 6 NØRD Ecosystem + Core tests
         run: ./tests/test-ecosystem-core.sh
 
@@ -151,3 +159,26 @@ jobs:
             su - builder -c "cd /src && ./scripts/build-nord-packages.sh /src/dist-pkgs"
             ./tests/test-sage-ota.sh
           '
+
+  crucible4:
+    name: Crucible IV failure-injection matrix (real Btrfs, Sage regression)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the full Crucible IV matrix in a privileged Arch container
+        run: |
+          docker run --rm --privileged -v "$PWD":/src -w /src archlinux:latest bash -c '
+            set -euo pipefail
+            pacman -Syu --noconfirm --needed btrfs-progs util-linux zstd python git dosfstools
+            ./tests/crucible4/run-all.sh
+          '
+
+      - name: Upload Crucible IV JSON summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crucible4-results
+          path: tests/crucible4/results/*.json
+          if-no-files-found: ignore
