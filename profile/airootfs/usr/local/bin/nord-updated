@@ -15,6 +15,7 @@ Implements:
 - Strict production isolation: test hooks ONLY active when launched with --test-sandbox
   (never passed by systemd unit nord-updated.service)
 """
+import contextlib
 import datetime
 import fcntl
 import grp
@@ -318,9 +319,34 @@ def clear_tx_journal():
         pass
 
 
+# States that mean "a transaction was in flight" — used to detect stale
+# statuses left by a kill before the early journal existed (Crucible IV #3).
+IN_FLIGHT_STATES = (
+    "CHECKING", "VERIFYING_MANIFEST", "RESOLVING_TRANSACTION", "DOWNLOADING",
+    "VERIFYING_PACKAGES", "PREFLIGHT", "SNAPSHOTTING", "APPLYING",
+    "VERIFYING_SYSTEM", "ROLLING_BACK",
+)
+
+# Journal phases where NO system mutation has happened yet (no snapshot, no
+# pacman). Safe to reconcile automatically at startup: clean the staged dir,
+# clear the journal, report FAILED honestly.
+PRE_MUTATION_PHASES = ("PREFLIGHT", "DOWNLOADING", "VERIFYING_PACKAGES")
+
+
 def check_interrupted_on_startup():
     tx = read_tx_journal()
     if not tx:
+        st = load_state()
+        if st.get("status") in IN_FLIGHT_STATES:
+            # Crucible IV #3: never let a stale in-flight status survive a
+            # restart — an interrupted transaction must be reported, not
+            # presented as still running.
+            set_state(
+                "FAILED",
+                progress_pct=0,
+                last_error=f"Daemon restarted during '{st['status']}' with no transaction journal; treating as aborted",
+            )
+            log_event("warn", "stale_inflight_status_cleared", {"status": st.get("status")})
         return
     phase = tx.get("phase", "")
     if phase in ("SNAPSHOTTING", "APPLYING", "VERIFYING_SYSTEM", "ROLLING_BACK", "ROLLBACK_REQUIRED"):
@@ -330,6 +356,17 @@ def check_interrupted_on_startup():
             last_error=f"Unresolved transaction {tx.get('tx_id')} interrupted at {phase} (run 'nord-update recover')",
         )
         log_event("error", "interrupted_transaction_detected", tx)
+    elif phase in PRE_MUTATION_PHASES:
+        # Keep the journal: every interrupted transaction funnels through
+        # 'nord-update recover' (single reconciliation point), which performs
+        # the clean pre-mutation abort itself. Silently dropping the journal
+        # here would make recover blind again (Crucible IV #3).
+        set_state(
+            "RECOVERY_REQUIRED",
+            interrupted_transaction=True,
+            last_error=f"Transaction {tx.get('tx_id')} interrupted at {phase} before system mutation (run 'nord-update recover' to reconcile)",
+        )
+        log_event("warn", "interrupted_pre_mutation_detected", tx)
     elif phase == "REBOOT_REQUIRED":
         set_state("BOOT_PENDING", reboot_required=False)
 
@@ -387,6 +424,13 @@ def check_preflight(force_battery=False):
         min_boot = int(cfg.get("min_boot_free_mib", "64"))
         if boot_free_mib < min_boot:
             issues.append(f"Insufficient /boot ESP space: {boot_free_mib} MiB free (need >= {min_boot} MiB)")
+        # Crucible IV #18: an unmounted ESP mountpoint is an EMPTY dir — an
+        # update must never proceed to "back up" it. Preflight refusal means
+        # the journal never advances (op_apply preflights before journaling).
+        if _env_sandbox("NORD_UPDATE_SANDBOX_FS") != "1":
+            res_esp = run_cmd(["findmnt", "-rn", "-M", str(BOOT_DIR), "-o", "FSTYPE"])
+            if res_esp.returncode != 0 or not res_esp.stdout.strip():
+                issues.append(f"ESP not mounted at {BOOT_DIR}; refusing to risk a hollow bootloader backup")
     else:
         issues.append(f"ESP/boot directory missing: {BOOT_DIR}")
 
@@ -438,61 +482,57 @@ def _btrfs_root_device():
 
 
 def ensure_snapshots_topology():
-    """Sage field fix: guarantee SNAP_DIR is the dedicated @snapshots subvolume.
+    """Never migrate live subvolumes during an update."""
+    for path, expected in ((ROOT_DIR, "/@"), (ROOT_DIR / "home", "/@home"),
+                           (SNAP_DIR, "/@snapshots")):
+        result = run_cmd(["findmnt", "-rn", "-M", str(path), "-o", "FSTYPE,FSROOT,UUID"])
+        fields = result.stdout.split()
+        if result.returncode or len(fields) != 3 or fields[:2] != ["btrfs", expected]:
+            raise RuntimeError(f"Unsafe mount at {path}, expected Btrfs {expected}")
+        if path == ROOT_DIR:
+            root_uuid = fields[2]
+        elif fields[2] != root_uuid:
+            raise RuntimeError(f"Unexpected filesystem at {path}")
 
-    Older installs (pre-fstab-lineage) created snapshots inside a plain
-    directory @/.snapshots while an empty @snapshots subvolume sat unmounted.
-    Relocate nested snapshot subvolumes into @snapshots, add the fstab entry,
-    and mount it. Idempotent and logged. No-op in sandbox mode or when the
-    mount already exists.
-    """
-    if _env_sandbox("NORD_UPDATE_SANDBOX_FS") == "1":
-        return
+
+@contextlib.contextmanager
+def mounted_top_level(device):
+    # A mountpoint must NEVER be recursively cleaned, even on exceptions.
+    td = pathlib.Path(tempfile.mkdtemp(prefix="nord-rb-"))
     try:
-        if run_cmd(["findmnt", "-n", str(SNAP_DIR)]).returncode == 0:
-            return  # already a mountpoint
-        root_dev = _btrfs_root_device()
-        with tempfile.TemporaryDirectory(prefix="nord-topo-") as td:
-            res = run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
-            top = pathlib.Path(td)
-            dedicated = top / "@snapshots"
-            nested = top / "@" / ".snapshots"
-            if not dedicated.is_dir():
-                res2 = run_cmd(["btrfs", "subvolume", "create", str(dedicated)])
-                if res2.returncode != 0:
-                    raise RuntimeError(f"cannot create @snapshots: {res2.stderr.strip()}")
-            moved = []
-            if nested.is_dir():
-                for child in nested.iterdir():
-                    if child.name.startswith("nord-pre-update-"):
-                        target = dedicated / child.name
-                        if not target.exists():
-                            child.rename(target)
-                            moved.append(child.name)
-                # Remove the now-empty plain dir so the mount can cover it
-                try:
-                    nested.rmdir()
-                except OSError:
-                    pass
-            run_cmd(["umount", td])
-        # fstab entry (only if missing)
-        fstab = pathlib.Path("/etc/fstab")
-        if ROOT_DIR == pathlib.Path("/") and fstab.is_file():
-            content = fstab.read_text(encoding="utf-8")
-            if "/.snapshots" not in content:
-                uuid = run_cmd(["findmnt", "-n", "-o", "UUID", "/"]).stdout.strip()
-                if uuid:
-                    with open(fstab, "a", encoding="utf-8") as fh:
-                        fh.write(f"UUID={uuid}\t/.snapshots\tbtrfs\trw,noatime,compress=zstd:3,ssd,discard=async,space_cache=v2,subvol=/@snapshots\t0 0\n")
-                    log_event("info", "snapshots_topology_fstab_added", {"uuid": uuid})
-        res = run_cmd(["mount", "-o", "subvol=@snapshots", _btrfs_root_device(), str(SNAP_DIR)])
-        if res.returncode != 0:
-            raise RuntimeError(f"cannot mount @snapshots: {res.stderr.strip()}")
-        log_event("info", "snapshots_topology_fixed", {"moved": moved})
-    except Exception as exc:
-        # Topology fix is best-effort: snapshot creation must still work in the
-        # plain directory rather than breaking the update path.
-        log_event("warning", "snapshots_topology_fix_failed", {"error": str(exc)})
+        run_cmd(["mount", "-o", "subvolid=5", device, str(td)], check=True)
+        try:
+            yield td
+        finally:
+            run_cmd(["umount", str(td)], check=True)
+    finally:
+        td.rmdir()
+
+
+def require_daemon_path(path, containing_root):
+    """PHOENIX-SAFETY-MODEL M3.1(b) — Crucible IV scenario 15 finding.
+
+    A daemon-owned path must be a plain directory tree inside its expected
+    root: never a symlink itself, never reachable through a symlinked
+    ancestor, never escaping the root via realpath. Raises RuntimeError
+    BEFORE any mutation. String-prefix comparison is NOT sufficient (the
+    realpath check is the containment proof).
+    """
+    p = pathlib.Path(path)
+    root = pathlib.Path(containing_root)
+    # Check EVERY component from p up to and including the root, existing or
+    # not (is_symlink() is False for nonexistent paths; a missing leaf must
+    # not exempt a symlinked ancestor — mkdir(parents=True) follows those).
+    for cand in (p, *p.parents):
+        if cand.is_symlink():
+            raise RuntimeError(f"Refusing symlinked daemon path: {cand}")
+        if cand == root:
+            break
+    real_p = os.path.realpath(p)
+    real_root = os.path.realpath(root)
+    if real_p != real_root and not real_p.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise RuntimeError(f"Daemon path {p} escapes its root {root}")
+    return p
 
 
 def is_url_allowed(url, cfg):
@@ -682,6 +722,7 @@ def fetch_and_verify_manifest(channel, allow_downgrade=False):
 
 def download_and_verify_packages(manifest, tx_id):
     """Coupled download + SHA-256 + size verification into dedicated staging directory."""
+    require_daemon_path(STAGING_DIR, STATE_DIR)
     tx_stage = STAGING_DIR / tx_id
     if tx_stage.exists():
         shutil.rmtree(tx_stage)
@@ -757,6 +798,8 @@ def verify_secure_boot(phase="post"):
 
 def verify_esp_archive(archive_path):
     archive = pathlib.Path(archive_path)
+    if archive.is_symlink():
+        raise RuntimeError(f"Refusing symlinked ESP backup: {archive}")
     sha_file = pathlib.Path(str(archive) + ".sha256")
     if not archive.is_file():
         raise RuntimeError(f"ESP backup missing: {archive}")
@@ -773,6 +816,8 @@ def verify_esp_archive(archive_path):
 
 
 def enforce_snapshot_retention():
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
     max_keep = int(read_conf().get("max_snapshots", "5"))
     if max_keep < 1 or not SNAP_DIR.is_dir():
         return
@@ -789,10 +834,21 @@ def enforce_snapshot_retention():
 
 
 def create_snapshot_and_esp_backup(tag):
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
+    require_daemon_path(BOOT_DIR, BOOT_DIR.parent)
     if _env_sandbox("NORD_UPDATE_SANDBOX_FS") != "1":
         ensure_snapshots_topology()
+        # Crucible IV #18: an unmounted ESP mountpoint dir is EMPTY — backing
+        # it up would attest a hollow ESP archive as valid, and a later
+        # rollback would "successfully" restore a bootless ESP. Refuse
+        # BEFORE any archive or snapshot is created.
+        res_esp = run_cmd(["findmnt", "-rn", "-M", str(BOOT_DIR), "-o", "FSTYPE"])
+        if res_esp.returncode != 0 or not res_esp.stdout.strip():
+            raise RuntimeError(
+                f"ESP not mounted at {BOOT_DIR}; refusing to back up an empty mountpoint dir")
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
-    ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    ESP_BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     snap_path = SNAP_DIR / f"nord-pre-update-{tag}"
     esp_archive = ESP_BACKUP_DIR / f"esp-pre-update-{tag}.tar.zst"
     esp_sha = pathlib.Path(str(esp_archive) + ".sha256")
@@ -817,6 +873,8 @@ def create_snapshot_and_esp_backup(tag):
 
 
 def list_snapshots():
+    require_daemon_path(SNAP_DIR, ROOT_DIR)
+    require_daemon_path(ESP_BACKUP_DIR, STATE_DIR)
     snaps = []
     if SNAP_DIR.is_dir():
         for p in sorted(SNAP_DIR.glob("nord-pre-update-*"), reverse=True):
@@ -838,12 +896,99 @@ def list_snapshots():
     return snaps
 
 
+# ESP paths whose contents are machine-regenerated every boot and therefore
+# never count as "user data newer than the backup" in esp_restore_conflicts.
+ESP_VOLATILE_PATHS = frozenset({"loader/random-seed"})
+
+
+def esp_restore_conflicts(esp_file, boot_dir):
+    """Crucible IV #37: an ESP restore must never silently rewind a NEWER
+    on-ESP file. Returns the list of conflicting paths (on-disk file newer
+    than the archive member, or a symlink in the way). Also rejects
+    dangerous archive members (absolute paths, '..') — defense in depth on
+    top of the SHA-256 integrity check. Empty list = safe to extract.
+
+    Listing goes through the tar BINARY (machine-robust shell quoting) —
+    python's tarfile cannot read zstd on interpreters without
+    compression.zstd (Aegis T16 regression, 2026-12-30).
+    """
+    import shlex
+    # --full-time: fixed seconds-bearing timestamps (default -tv prints
+    # "HH:MM" without seconds for recent files — Aegis T16 regression).
+    res = run_cmd(["tar", "--zstd", "--quoting-style=shell", "--full-time", "-tvf", str(esp_file)])
+    if res.returncode != 0:
+        raise RuntimeError(f"ESP archive listing failed: {res.stderr.strip()}")
+    conflicts = []
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parts = shlex.split(line)
+        except ValueError:
+            raise RuntimeError(f"Unparseable ESP archive listing line: {line!r}")
+        # GNU tar -tv --full-time: perms owner size date time [tz] name —
+        # tz/fraction vary by tar build, so only the date+time tokens are
+        # located by regex and the name is the LAST token. Non-regular
+        # entries are skipped BEFORE any strict parsing.
+        if len(parts) < 5:
+            raise RuntimeError(f"Unparseable ESP archive listing line: {line!r}")
+        perms, name = parts[0], parts[-1]
+        if not perms.startswith("-"):
+            continue  # regular files only
+        try:
+            di = next(i for i, t in enumerate(parts)
+                      if re.match(r"^\d{4}-\d{2}-\d{2}$", t))
+            date_s, time_s = parts[di], parts[di + 1]
+            member_mtime = datetime.datetime.strptime(
+                date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
+        except (StopIteration, ValueError, IndexError):
+            raise RuntimeError(f"Unparseable timestamp in ESP archive listing: {line!r}")
+        norm = pathlib.PurePosixPath(name.lstrip("./"))
+        if norm.is_absolute() or ".." in norm.parts:
+            raise RuntimeError(f"Dangerous path in ESP archive: {name}")
+        # Machine-generated volatile ESP files legitimately change on every
+        # boot (systemd writes loader/random-seed at each startup). They are
+        # not user data and must never block a rollback (crucible OTA r5).
+        if str(norm) in ESP_VOLATILE_PATHS:
+            continue
+        dest = pathlib.Path(boot_dir) / str(norm)
+        if dest.is_symlink():
+            conflicts.append(f"{norm} (symlink in the way)")
+        elif dest.is_file() and int(dest.stat().st_mtime) > int(member_mtime):
+            # Whole-second comparison: tar listings carry whole-second
+            # mtimes, so a sub-second gap is listing truncation, not a
+            # newer file (scenario 38 false positive, 2026-12-31).
+            conflicts.append(f"{norm} (on-disk newer than backup)")
+    return conflicts
+
+
 def _execute_rollback_unlocked(target, tx_journal=None):
     """Internal rollback executor (caller must hold TransactionLock)."""
+    # Crucible IV #16: validate the ESP restore TARGET before anything is
+    # extracted — typed refusal, never a raw tar error mid-rollback, and
+    # never an extraction through a symlinked BOOT_DIR. (Containment root is
+    # BOOT_DIR's own parent: /boot legitimately sits at the fs root, and
+    # sandbox layouts keep boot/ and root/ as siblings.)
+    require_daemon_path(BOOT_DIR, BOOT_DIR.parent)
+    if not BOOT_DIR.is_dir():
+        raise RuntimeError(f"ESP/boot directory missing or not a directory: {BOOT_DIR}")
     esp_file = target.get("esp_backup")
     if not esp_file:
         raise RuntimeError(f"Refusing rollback: mandatory ESP backup missing for '{target['id']}'")
     esp_sha = verify_esp_archive(esp_file)
+    # Crucible IV #37: never SILENTLY rewind newer on-ESP files (ABORT.
+    # PRESERVE. REPORT.). Two rollback classes (Aegis T16/T17 vs scenario 37):
+    #  - RECOVERY-driven (tx_journal present): the newer ESP files are the
+    #    failed transaction's own output — overwriting them IS the rollback.
+    #    Proceed, but journal every overwritten path (never silent).
+    #  - USER-driven (no journal): provenance of the newer files is unknown —
+    #    refuse unless the caller explicitly allows overwriting.
+    conflicts = esp_restore_conflicts(esp_file, BOOT_DIR)
+    if conflicts and tx_journal is None and not target.get("allow_esp_overwrite_newer"):
+        raise RuntimeError(
+            f"Refusing ESP restore: {len(conflicts)} on-ESP file(s) are newer than the backup "
+            f"({'; '.join(conflicts[:5])}). Preserving them; re-run with an explicit override to overwrite.")
     validate_btrfs_topology()
 
     j = tx_journal or {
@@ -855,6 +1000,9 @@ def _execute_rollback_unlocked(target, tx_journal=None):
         "esp_backup": esp_file,
         "esp_sha256": esp_sha,
     }
+    if conflicts:
+        j["esp_overwritten_newer"] = conflicts
+        log_event("warn", "esp_restore_overwrote_newer_files", {"count": len(conflicts), "paths": conflicts[:20]})
     j["phase"] = "ROLLING_BACK"
     j["last_verified_step"] = "esp_backup_verified"
     write_tx_journal(j)
@@ -865,32 +1013,42 @@ def _execute_rollback_unlocked(target, tx_journal=None):
             run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
         else:
             root_dev = _btrfs_root_device()
-            with tempfile.TemporaryDirectory(prefix="nord-rb-") as td:
-                run_cmd(["mount", "-o", "subvolid=5", root_dev, td], check=True)
-                try:
-                    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                    top = pathlib.Path(td)
-                    # Sage field fix: snapshots may live in the dedicated
-                    # @snapshots subvolume (current topology) OR nested in
-                    # @/.snapshots (legacy unmounted-topology installs).
-                    snap_in_top = None
-                    for cand in (top / "@snapshots" / target["id"],
-                                 top / "@" / ".snapshots" / target["id"]):
-                        if cand.is_dir():
-                            snap_in_top = cand
-                            break
-                    if snap_in_top is None:
-                        raise RuntimeError(
-                            f"Snapshot missing in @snapshots: {target['id']} "
-                            f"(checked dedicated subvolume and legacy nested path)")
-                    broken = top / f"@broken-{ts}"
-                    (top / "@").rename(broken)
-                    res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(top / "@")])
-                    if res.returncode != 0:
-                        broken.rename(top / "@")
-                        raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
-                finally:
-                    run_cmd(["umount", td])
+            with mounted_top_level(root_dev) as td:
+                ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                top = pathlib.Path(td)
+                # Sage field fix: snapshots may live in the dedicated
+                # @snapshots subvolume (current topology) OR nested in
+                # @/.snapshots (legacy unmounted-topology installs).
+                snap_in_top = None
+                for cand in (top / "@snapshots" / target["id"],
+                             top / "@" / ".snapshots" / target["id"]):
+                    if cand.is_dir():
+                        snap_in_top = cand
+                        break
+                if snap_in_top is None:
+                    raise RuntimeError(
+                        f"Snapshot missing in @snapshots: {target['id']} "
+                        f"(checked dedicated subvolume and legacy nested path)")
+                # Crucible IV #32: the swap must be RESUMABLE. A kill between
+                # the rename and the re-snapshot leaves NO @ at all (unbootable);
+                # recovery re-entering this function must not choke on the
+                # missing @. A same-second recovery retry must also not collide
+                # with the 1s-resolution @broken-<ts> name.
+                at = top / "@"
+                broken = top / f"@broken-{ts}"
+                n = 0
+                while broken.exists():
+                    n += 1
+                    broken = top / f"@broken-{ts}-{n}"
+                if at.exists():
+                    at.rename(broken)
+                res = run_cmd(["btrfs", "subvolume", "snapshot", str(snap_in_top), str(at)])
+                if res.returncode != 0:
+                    # Abort path: restore the pre-swap layout only when WE
+                    # renamed @ away (idempotent on re-entry).
+                    if not at.exists() and broken.exists():
+                        broken.rename(at)
+                    raise RuntimeError(f"Btrfs rollback snapshot failed: {res.stderr.strip()}")
             run_cmd(["tar", "--zstd", "-xpf", esp_file, "-C", str(BOOT_DIR)], check=True)
     except Exception as exc:
         # Sage field fix: never strand the daemon in ROLLING_BACK with no
@@ -1169,13 +1327,11 @@ def op_apply(force_battery=False, allow_downgrade=False):
             set_state("FAILED", secure_boot_status=sb_before["status"], last_error=msg)
             raise RuntimeError(msg)
 
-        # 3. DOWNLOADING + VERIFYING_PACKAGES (Coupled staging dir — zero TOCTOU!)
-        set_state("DOWNLOADING", progress_pct=30)
-        verified_paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
-        set_state("VERIFYING_PACKAGES", progress_pct=45, bytes_transferred=raw_bytes + pkg_bytes, download_speed_kbps=speed_kbps)
-
-        # 4. SNAPSHOTTING (Mandatory verified ESP backup + Btrfs snapshot)
-        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tx_id[:4]
+        # 2.5 Journal EARLY (Crucible IV #3): a kill during DOWNLOADING or
+        # VERIFYING_PACKAGES must be detectable at next startup and the staged
+        # dir reconcilable — the journal is what names the tx_id. Previously
+        # the first write happened at SNAPSHOTTING, so pre-snapshot kills left
+        # a stale in-flight status forever and leaked the staged packages.
         journal = {
             "tx_id": tx_id,
             "source_version": src_ver,
@@ -1183,9 +1339,22 @@ def op_apply(force_battery=False, allow_downgrade=False):
             "release_seq": manifest["release_seq"],
             "channel": channel,
             "packages": [p["name"] for p in manifest["packages"]],
-            "phase": "SNAPSHOTTING",
-            "last_verified_step": "packages_verified",
+            "phase": "DOWNLOADING",
+            "last_verified_step": "manifest_and_preflight_verified",
         }
+        write_tx_journal(journal)
+
+        # 3. DOWNLOADING + VERIFYING_PACKAGES (Coupled staging dir — zero TOCTOU!)
+        set_state("DOWNLOADING", progress_pct=30)
+        verified_paths, pkg_bytes, speed_kbps = download_and_verify_packages(manifest, tx_id)
+        journal["phase"] = "VERIFYING_PACKAGES"
+        journal["last_verified_step"] = "packages_verified"
+        write_tx_journal(journal)
+        set_state("VERIFYING_PACKAGES", progress_pct=45, bytes_transferred=raw_bytes + pkg_bytes, download_speed_kbps=speed_kbps)
+
+        # 4. SNAPSHOTTING (Mandatory verified ESP backup + Btrfs snapshot)
+        tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + tx_id[:4]
+        journal["phase"] = "SNAPSHOTTING"
         write_tx_journal(journal)
         set_state("SNAPSHOTTING", progress_pct=55)
         snap_info = create_snapshot_and_esp_backup(tag)
