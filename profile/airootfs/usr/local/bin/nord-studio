@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""NØRD Studio — Deck personalization backend (PROJECT MOSS Phase 8).
+
+Spec: docs/moss/NORD-STUDIO.md (preset format v1 + safety rules).
+Presets are DATA, never executable. All state lives in ~/.config/nord/.
+
+Usage:
+  nord-studio current
+  nord-studio list-themes
+  nord-studio preview <theme|preset.json>
+  nord-studio apply   <theme|preset.json>
+  nord-studio export  <path>
+  nord-studio import  <path>
+  nord-studio reset-default
+
+Env (tests): NORD_STUDIO_FAKE_HOME — redirect $HOME;
+             NORD_STUDIO_TOKENS   — override NordTokens.qml path.
+"""
+import copy
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+VERSION = "0.5.0alpha1"
+PRESET_VERSION = 1
+CONTRAST_WARN_RATIO = 3.0  # WCAG 1.4.11 non-text floor for accent vs surfaces
+
+DEFAULT_STATE = {
+    "version": PRESET_VERSION,
+    "name": "NØRD default",
+    "theme": "pistachio",
+    "accent": None,
+    "wallpaper": None,
+    "dock": {"position": "bottom", "size": 48, "autohide": False},
+    "animation": "full",
+    "scale": 1.0,
+    "typography": {"ui": "Adwaita Sans", "mono": "JetBrainsMono Nerd Font"},
+}
+
+THEME_KEYS = set(DEFAULT_STATE)
+DOCK_KEYS = {"position", "size", "autohide"}
+TYPO_KEYS = {"ui", "mono"}
+ANIMATION_LEVELS = {"full", "reduced", "none"}
+SCALES = {0.9, 1.0, 1.15, 1.3}
+DOCK_POSITIONS = {"bottom", "left", "right"}
+HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+# Executable-content markers banned from any preset string (spec §3.1).
+EXEC_RE = [
+    re.compile(r"^#!"),
+    re.compile(r"\x00"),
+    re.compile(r"`"),
+    re.compile(r"\$\("),
+    re.compile(r"\$\{"),
+]
+
+
+class StudioError(Exception):
+    """Typed error -> structured JSON on stderr, exit 2."""
+
+    def __init__(self, etype, message, details=None):
+        super().__init__(message)
+        self.etype = etype
+        self.message = message
+        self.details = details or {}
+
+
+def fail(err):
+    json.dump(
+        {"error": {"type": err.etype, "message": err.message, "details": err.details}},
+        sys.stderr,
+    )
+    sys.stderr.write("\n")
+    sys.exit(2)
+
+
+# --- Paths -------------------------------------------------------------------
+def home():
+    fake = os.environ.get("NORD_STUDIO_FAKE_HOME")
+    return Path(fake) if fake else Path.home()
+
+
+def config_dir():
+    return home() / ".config" / "nord"
+
+
+def theme_path():
+    return config_dir() / "theme.json"
+
+
+def backup_path():
+    return config_dir() / "theme.json.bak"
+
+
+def tokens_path():
+    override = os.environ.get("NORD_STUDIO_TOKENS")
+    if override:
+        return Path(override)
+    return Path("/usr/share/nord/aurora/Nord/Tokens/NordTokens.qml")
+
+
+def allowed_asset_dirs():
+    h = home()
+    return [
+        Path("/usr/share/nord/wallpapers"),
+        Path("/usr/share/backgrounds"),
+        h / ".local" / "share" / "nord" / "wallpapers",
+        h / ".config" / "nord" / "assets",
+    ]
+
+
+# --- Security ----------------------------------------------------------------
+def scan_executable_content(obj, where="$"):
+    """Recursively reject executable-looking strings (spec §3.1)."""
+    if isinstance(obj, str):
+        for pat in EXEC_RE:
+            if pat.search(obj):
+                raise StudioError(
+                    "SecurityError",
+                    f"executable-looking content at {where}: {obj[:40]!r}",
+                    {"path": where},
+                )
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            scan_executable_content(k, where)
+            scan_executable_content(v, f"{where}.{k}")
+    elif isinstance(obj, (list, tuple)):
+        for i, v in enumerate(obj):
+            scan_executable_content(v, f"{where}[{i}]")
+
+
+def check_asset_path(value):
+    """wallpaper must be absolute and contained in an allowlisted asset dir."""
+    if not isinstance(value, str) or not value:
+        raise StudioError("SchemaError", "wallpaper must be a non-empty string or null")
+    p = Path(value)
+    if not p.is_absolute():
+        raise StudioError(
+            "PathError", f"wallpaper must be an absolute path: {value!r}",
+            {"wallpaper": value},
+        )
+    resolved = Path(os.path.realpath(p))
+    for allowed in allowed_asset_dirs():
+        try:
+            resolved.relative_to(os.path.realpath(allowed))
+            return str(resolved)
+        except ValueError:
+            continue
+    raise StudioError(
+        "PathError",
+        f"wallpaper outside allowlisted asset dirs: {value!r}",
+        {"wallpaper": value,
+         "allowed": [str(d) for d in allowed_asset_dirs()]},
+    )
+
+
+# --- Schema validation (preset format v1) -------------------------------------
+def _reject_unknown(obj, allowed, where):
+    extra = set(obj) - allowed
+    if extra:
+        raise StudioError(
+            "UnknownKey",
+            f"unknown key(s) at {where}: {sorted(extra)}",
+            {"where": where, "unknown": sorted(extra)},
+        )
+
+
+def _str_or_none(obj, key, where, max_len=None):
+    v = obj.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise StudioError("SchemaError", f"{where}.{key} must be a string or null")
+    if max_len and len(v) > max_len:
+        raise StudioError("SchemaError", f"{where}.{key} exceeds {max_len} chars")
+    return v
+
+
+def validate_preset(raw):
+    """Validate a decoded preset object; return a normalized partial dict."""
+    if not isinstance(raw, dict):
+        raise StudioError("SchemaError", "preset must be a JSON object")
+    _reject_unknown(raw, THEME_KEYS, "$")
+
+    ver = raw.get("version")
+    if not isinstance(ver, int) or isinstance(ver, bool):
+        raise StudioError("VersionError", "preset requires integer 'version'")
+    if ver != PRESET_VERSION:
+        raise StudioError(
+            "VersionError",
+            f"unsupported preset version {ver} (expected {PRESET_VERSION})",
+            {"version": ver},
+        )
+
+    out = {"version": PRESET_VERSION}
+
+    name = _str_or_none(raw, "name", "$", max_len=64)
+    if name is not None:
+        out["name"] = name
+
+    theme = raw.get("theme")
+    if theme is not None:
+        if not isinstance(theme, str) or theme not in load_palettes():
+            raise StudioError(
+                "SchemaError",
+                f"unknown theme: {theme!r}",
+                {"known": sorted(load_palettes())},
+            )
+        out["theme"] = theme
+
+    accent = _str_or_none(raw, "accent", "$")
+    if "accent" in raw:
+        if accent is not None and not HEX_RE.match(accent):
+            raise StudioError("SchemaError", f"accent must be #RRGGBB: {accent!r}")
+        out["accent"] = accent
+
+    if "wallpaper" in raw:
+        wp = raw["wallpaper"]
+        out["wallpaper"] = None if wp is None else check_asset_path(wp)
+
+    if "dock" in raw:
+        dock = raw["dock"]
+        if not isinstance(dock, dict):
+            raise StudioError("SchemaError", "dock must be an object")
+        _reject_unknown(dock, DOCK_KEYS, "$.dock")
+        d = dict(DEFAULT_STATE["dock"])
+        if "position" in dock:
+            if dock["position"] not in DOCK_POSITIONS:
+                raise StudioError(
+                    "SchemaError", f"dock.position must be one of {sorted(DOCK_POSITIONS)}"
+                )
+            d["position"] = dock["position"]
+        if "size" in dock:
+            s = dock["size"]
+            if not isinstance(s, int) or isinstance(s, bool) or not (32 <= s <= 96):
+                raise StudioError("SchemaError", "dock.size must be an int in [32, 96]")
+            d["size"] = s
+        if "autohide" in dock:
+            if not isinstance(dock["autohide"], bool):
+                raise StudioError("SchemaError", "dock.autohide must be a boolean")
+            d["autohide"] = dock["autohide"]
+        out["dock"] = d
+
+    if "animation" in raw:
+        if raw["animation"] not in ANIMATION_LEVELS:
+            raise StudioError(
+                "SchemaError",
+                f"animation must be one of {sorted(ANIMATION_LEVELS)}",
+            )
+        out["animation"] = raw["animation"]
+
+    if "scale" in raw:
+        s = raw["scale"]
+        if not isinstance(s, (int, float)) or isinstance(s, bool) or float(s) not in SCALES:
+            raise StudioError("SchemaError", f"scale must be one of {sorted(SCALES)}")
+        out["scale"] = float(s)
+
+    if "typography" in raw:
+        typo = raw["typography"]
+        if not isinstance(typo, dict):
+            raise StudioError("SchemaError", "typography must be an object")
+        _reject_unknown(typo, TYPO_KEYS, "$.typography")
+        t = dict(DEFAULT_STATE["typography"])
+        for k in TYPO_KEYS:
+            if k in typo:
+                v = typo[k]
+                if not isinstance(v, str) or not (1 <= len(v) <= 64):
+                    raise StudioError(
+                        "SchemaError", f"typography.{k} must be a string of 1-64 chars"
+                    )
+                t[k] = v
+        out["typography"] = t
+
+    scan_executable_content(raw)
+    return out
+
+
+def resolve(partial):
+    """Merge a validated partial preset over the defaults (deterministic)."""
+    state = copy.deepcopy(DEFAULT_STATE)
+    for k, v in partial.items():
+        if k == "version":
+            continue
+        state[k] = v
+    return state
+
+
+# --- Aurora token parsing (reuse, don't fork) ---------------------------------
+def load_palettes():
+    """Parse per-theme palettes straight out of NordTokens.qml."""
+    tp = tokens_path()
+    if not tp.is_file():
+        raise StudioError("NotFound", f"Aurora token file not found: {tp}")
+    text = tp.read_text(encoding="utf-8")
+    m = re.search(r"_palettes:\s*\(\{(.*?)\}\)\n", text, re.S)
+    if not m:
+        raise StudioError("SchemaError", "cannot locate _palettes in NordTokens.qml")
+    palettes = {}
+    for tm in re.finditer(r'"([a-z0-9-]+)":\s*\{(.*?)\}', m.group(1), re.S):
+        name, kvs = tm.group(1), tm.group(2)
+        palettes[name] = dict(re.findall(r'(\w+):\s*"(#[0-9A-Fa-f]{6})"', kvs))
+    if not palettes:
+        raise StudioError("SchemaError", "no palettes parsed from NordTokens.qml")
+    return palettes
+
+
+# --- WCAG contrast -------------------------------------------------------------
+def _lin(c):
+    c /= 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _lum(hexcolor):
+    h = hexcolor.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def contrast(a, b):
+    la, lb = _lum(a), _lum(b)
+    lo, hi = min(la, lb), max(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def contrast_warnings(palette, accent):
+    """Warn when the effective accent sits below 3:1 against surfaces."""
+    warnings = []
+    for surface in ("bgCanvas", "bgSurface"):
+        bg = palette.get(surface)
+        if not bg:
+            continue
+        ratio = contrast(accent, bg)
+        if ratio < CONTRAST_WARN_RATIO:
+            warnings.append(
+                {
+                    "check": f"accent/{surface}",
+                    "ratio": round(ratio, 2),
+                    "minimum": CONTRAST_WARN_RATIO,
+                    "message": (
+                        f"accent {accent} on {surface} {bg} is {ratio:.2f}:1 "
+                        f"(< {CONTRAST_WARN_RATIO}:1, WCAG 1.4.11)"
+                    ),
+                }
+            )
+    return warnings
+
+
+# --- State I/O -------------------------------------------------------------------
+def current_state():
+    tp = theme_path()
+    if not tp.is_file():
+        return copy.deepcopy(DEFAULT_STATE)
+    try:
+        raw = json.loads(tp.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return copy.deepcopy(DEFAULT_STATE)
+    return resolve(validate_preset(raw))
+
+
+def write_state(state):
+    """Atomic write of theme.json with .bak backup of the previous file.
+
+    Writes ONLY inside ~/.config/nord/ — no deletion, no other paths (§3.3).
+    """
+    cfg = config_dir()
+    cfg.mkdir(parents=True, exist_ok=True)
+    tp = theme_path()
+    if tp.is_file():
+        backup_path().write_bytes(tp.read_bytes())
+    tmp = cfg / ".theme.json.tmp"
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, tp)
+
+
+def read_preset_file(path):
+    p = Path(path)
+    if not p.is_file():
+        raise StudioError("NotFound", f"preset file not found: {path}")
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise StudioError("SchemaError", f"invalid JSON in preset: {e}")
+    return validate_preset(raw)
+
+
+def resolve_arg(arg):
+    """'<theme|preset>' -> validated partial preset."""
+    palettes = load_palettes()
+    if arg in palettes:
+        return {"version": PRESET_VERSION, "theme": arg}
+    if Path(arg).suffix == ".json" or Path(arg).is_file():
+        return read_preset_file(arg)
+    raise StudioError(
+        "NotFound",
+        f"neither a known theme nor a preset file: {arg!r}",
+        {"known_themes": sorted(palettes)},
+    )
+
+
+def preview_tokens(state):
+    palettes = load_palettes()
+    palette = dict(palettes[state["theme"]])
+    if state["accent"]:
+        palette["accent"] = state["accent"]
+    warnings = contrast_warnings(palette, palette["accent"])
+    return palette, warnings
+
+
+# --- Commands ---------------------------------------------------------------------
+def cmd_current():
+    json.dump(current_state(), sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_list_themes():
+    palettes = load_palettes()
+    out = [
+        {"name": name, "accent": pal.get("accent"), "bgCanvas": pal.get("bgCanvas")}
+        for name, pal in sorted(palettes.items())
+    ]
+    json.dump({"themes": out}, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_preview(arg):
+    state = resolve(resolve_arg(arg))
+    palette, warnings = preview_tokens(state)
+    for w in warnings:
+        print(f"WARNING: {w['message']}", file=sys.stderr)
+    json.dump({"state": state, "tokens": palette, "warnings": warnings},
+              sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_apply(arg):
+    state = resolve(resolve_arg(arg))
+    _, warnings = preview_tokens(state)
+    for w in warnings:
+        print(f"WARNING: {w['message']}", file=sys.stderr)
+    write_state(state)
+    json.dump({"applied": state, "warnings": warnings}, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_export(path):
+    state = current_state()
+    p = Path(path)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+    json.dump({"exported": str(p), "state": state}, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_import(path):
+    partial = read_preset_file(path)
+    state = resolve(partial)
+    _, warnings = preview_tokens(state)
+    for w in warnings:
+        print(f"WARNING: {w['message']}", file=sys.stderr)
+    write_state(state)
+    json.dump({"imported": str(path), "applied": state, "warnings": warnings},
+              sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+def cmd_reset_default():
+    state = copy.deepcopy(DEFAULT_STATE)
+    write_state(state)
+    json.dump({"reset": state}, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
+USAGE = __doc__
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.stderr.write(USAGE)
+        return 2
+    cmd, args = argv[1], argv[2:]
+    try:
+        if cmd == "current" and not args:
+            cmd_current()
+        elif cmd == "list-themes" and not args:
+            cmd_list_themes()
+        elif cmd == "preview" and len(args) == 1:
+            cmd_preview(args[0])
+        elif cmd == "apply" and len(args) == 1:
+            cmd_apply(args[0])
+        elif cmd == "export" and len(args) == 1:
+            cmd_export(args[0])
+        elif cmd == "import" and len(args) == 1:
+            cmd_import(args[0])
+        elif cmd == "reset-default" and not args:
+            cmd_reset_default()
+        else:
+            sys.stderr.write(USAGE)
+            return 2
+    except StudioError as e:
+        fail(e)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
