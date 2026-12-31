@@ -91,24 +91,39 @@ restore_esp_backup() {
   # members. Explicit override: NORD_RECOVERY_FORCE=1.
   local conflicts
   conflicts="$(python3 - "${backup_archive}" "${esp_mnt}" <<'PYSCAN' 2>/dev/null
-import pathlib, sys, tarfile
+import datetime, pathlib, shlex, subprocess, sys
 archive, dest_root = sys.argv[1], pathlib.Path(sys.argv[2])
-try:
-    tf = tarfile.open(archive, "r:zstd")
-except tarfile.ReadError:
-    tf = tarfile.open(archive, "r:*")
+res = subprocess.run(["tar", "--zstd", "--quoting-style=shell", "--full-time", "-tvf", archive],
+                     capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"DANGEROUS:listing-failed")
+    sys.exit(0)
+import re as _re
 bad = []
-with tf:
-    for m in tf:
-        norm = pathlib.PurePosixPath(m.name.lstrip("./"))
-        if norm.is_absolute() or ".." in norm.parts:
-            print(f"DANGEROUS:{m.name}")
-            sys.exit(0)
-        if not m.isfile():
-            continue
-        dest = dest_root / str(norm)
-        if dest.is_symlink() or (dest.is_file() and dest.stat().st_mtime > m.mtime):
-            bad.append(str(norm))
+for line in res.stdout.splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    parts = shlex.split(line)
+    if len(parts) < 5:
+        print(f"DANGEROUS:unparseable:{line[:60]}")
+        sys.exit(0)
+    perms, name = parts[0], parts[-1]
+    if not perms.startswith("-"):
+        continue
+    di = next((i for i, t in enumerate(parts) if _re.match(r"^\d{4}-\d{2}-\d{2}$", t)), None)
+    if di is None:
+        print(f"DANGEROUS:unparseable:{line[:60]}")
+        sys.exit(0)
+    date_s, time_s = parts[di], parts[di + 1]
+    norm = pathlib.PurePosixPath(name.lstrip("./"))
+    if norm.is_absolute() or ".." in norm.parts:
+        print(f"DANGEROUS:{name}")
+        sys.exit(0)
+    mtime = datetime.datetime.strptime(date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
+    dest = dest_root / str(norm)
+    if dest.is_symlink() or (dest.is_file() and dest.stat().st_mtime > mtime):
+        bad.append(str(norm))
 print("\n".join(bad))
 PYSCAN
 )"
