@@ -101,6 +101,10 @@ run_scenario "16"       "wrong-dest"             0  300  bash "${C4_DIR}/16-wron
 run_scenario "18"       "esp-gone"               1  1200 bash "${C4_DIR}/18-esp-gone.sh"
 run_scenario "22"       "wrong-channel"          0  300  bash "${C4_DIR}/22-wrong-channel.sh"
 run_scenario "32"       "interrupted-rollback"   1  1800 bash "${C4_DIR}/32-interrupted-rollback.sh"
+run_scenario "36"       "restore-cancelled"      0  600  bash "${C4_DIR}/36-restore-cancelled.sh"
+run_scenario "37"       "save-conflict"          0  300  bash "${C4_DIR}/37-save-conflict.sh"
+run_scenario "38"       "dest-unplugged"         1  600  bash "${C4_DIR}/38-dest-unplugged.sh"
+run_scenario "39"       "partial-restore"        1  1800 bash "${C4_DIR}/39-partial-restore.sh"
 run_scenario "40"       "sage-regression"        1  1800 bash "${C4_DIR}/test-sage-regression-btrfs.sh"
 run_scenario "mklibrary" "mklibrary-unit"        0  900  python3 "${C4_DIR}/test-mklibrary.py"
 
