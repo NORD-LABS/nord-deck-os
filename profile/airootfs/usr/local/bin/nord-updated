@@ -896,6 +896,11 @@ def list_snapshots():
     return snaps
 
 
+# ESP paths whose contents are machine-regenerated every boot and therefore
+# never count as "user data newer than the backup" in esp_restore_conflicts.
+ESP_VOLATILE_PATHS = frozenset({"loader/random-seed"})
+
+
 def esp_restore_conflicts(esp_file, boot_dir):
     """Crucible IV #37: an ESP restore must never silently rewind a NEWER
     on-ESP file. Returns the list of conflicting paths (on-disk file newer
@@ -942,6 +947,11 @@ def esp_restore_conflicts(esp_file, boot_dir):
         norm = pathlib.PurePosixPath(name.lstrip("./"))
         if norm.is_absolute() or ".." in norm.parts:
             raise RuntimeError(f"Dangerous path in ESP archive: {name}")
+        # Machine-generated volatile ESP files legitimately change on every
+        # boot (systemd writes loader/random-seed at each startup). They are
+        # not user data and must never block a rollback (crucible OTA r5).
+        if str(norm) in ESP_VOLATILE_PATHS:
+            continue
         dest = pathlib.Path(boot_dir) / str(norm)
         if dest.is_symlink():
             conflicts.append(f"{norm} (symlink in the way)")
