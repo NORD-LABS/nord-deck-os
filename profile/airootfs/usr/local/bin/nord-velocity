@@ -6,6 +6,9 @@ Commands:
   nord-velocity shader-cache status|clean
   nord-velocity game-profile list|set <appid> <tdp_w> <power_profile> <fps_cap>|apply <appid>
   nord-velocity profile list|current|battery-saver|balanced|performance|docked
+  nord-velocity profile apply <game> <saver|balanced|performance|custom>
+  nord-velocity profile restore
+  nord-velocity battery [--no-history]
   nord-velocity boot-audit
   nord-velocity wallpaper-guard [--once]
 
@@ -13,6 +16,18 @@ Velocity III additions are conservative and reversible: profiles never exceed
 Valve's stock 15 W TDP ceiling, never touch thermal/fan control, and refuse
 TDP writes on non-Deck hardware or without root. Telemetry reports null
 ("Unavailable") for anything the hardware does not expose — never fake zeros.
+
+Velocity IV additions:
+  * `battery` — read-only power_supply sysfs telemetry. Every value is labeled
+    "measured" (file present and parseable) or "unavailable" (never a fake
+    zero). Charge-limit is reported only when a documented sysfs interface
+    exists; otherwise it is labeled "validation-required" and never written.
+  * `profile apply` / `profile restore` — per-game session profiles with a
+    state file. The previous settings are captured before applying and
+    re-emitted on restore. On non-Deck hardware TDP writes are refused and
+    reported "capability-missing"; nothing pretends to have set a TDP.
+  * NORD_VELOCITY_SYSFS overrides the sysfs root (test fixtures only).
+    NORD_VELOCITY_STATE_DIR overrides the state directory.
 """
 import argparse
 import json
@@ -22,6 +37,13 @@ import shutil
 import subprocess
 import sys
 import time
+
+SYSFS_ROOT = os.environ.get("NORD_VELOCITY_SYSFS", "/sys")
+
+
+def sysfs(rel):
+    """Path under the (overridable) sysfs root. rel is like 'class/dmi/id'."""
+    return pathlib.Path(SYSFS_ROOT) / rel
 
 
 def cmd_out(args):
@@ -61,11 +83,11 @@ def collect_benchmark():
     load1, load5, load15 = os.getloadavg()
     boot_line = cmd_out(["systemd-analyze"])
     zram_raw = cmd_out(["zramctl", "--output-all", "--noheadings"])
-    bat_cap = read_text("/sys/class/power_supply/BAT1/capacity")
-    bat_status = read_text("/sys/class/power_supply/BAT1/status")
-    bat_power = read_text("/sys/class/power_supply/BAT1/power_now")
-    gpu_busy = read_text("/sys/class/drm/card0/device/gpu_busy_percent") or read_text(
-        "/sys/class/drm/card1/device/gpu_busy_percent"
+    bat_cap = read_text(sysfs("class/power_supply/BAT1/capacity"))
+    bat_status = read_text(sysfs("class/power_supply/BAT1/status"))
+    bat_power = read_text(sysfs("class/power_supply/BAT1/power_now"))
+    gpu_busy = read_text(sysfs("class/drm/card0/device/gpu_busy_percent")) or read_text(
+        sysfs("class/drm/card1/device/gpu_busy_percent")
     )
 
     return {
@@ -119,9 +141,9 @@ PROFILES = {
 
 def detect_hardware():
     """Return (is_deck, description). Deck detection via DMI; never assumed."""
-    vendor = read_text("/sys/class/dmi/id/sys_vendor")
-    product = read_text("/sys/class/dmi/id/product_name")
-    board = read_text("/sys/class/dmi/id/board_name")
+    vendor = read_text(sysfs("class/dmi/id/sys_vendor"))
+    product = read_text(sysfs("class/dmi/id/product_name"))
+    board = read_text(sysfs("class/dmi/id/board_name"))
     blob = " ".join([vendor, product, board]).lower()
     is_deck = "valve" in blob and ("jupiter" in blob or "galileo" in blob)
     return is_deck, (f"{vendor} {product} {board}".strip() or "unknown")
@@ -129,7 +151,7 @@ def detect_hardware():
 
 def is_docked():
     """Any connected non-eDP DRM connector means an external display is attached."""
-    drm = pathlib.Path("/sys/class/drm")
+    drm = sysfs("class/drm")
     try:
         for status in drm.glob("card*-*/status"):
             name = status.parent.name
@@ -142,12 +164,21 @@ def is_docked():
     return False
 
 
-def profile_state_path():
-    if os.geteuid() == 0:
-        return pathlib.Path("/etc/nord/velocity-profile.json")
-    p = pathlib.Path.home() / ".config" / "nord" / "velocity-profile.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
+def state_dir():
+    """State directory. NORD_VELOCITY_STATE_DIR wins (tests/fixtures)."""
+    override = os.environ.get("NORD_VELOCITY_STATE_DIR")
+    if override:
+        p = pathlib.Path(override)
+    elif os.geteuid() == 0:
+        p = pathlib.Path("/etc/nord")
+    else:
+        p = pathlib.Path.home() / ".config" / "nord"
+    p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def profile_state_path():
+    return state_dir() / "velocity-profile.json"
 
 
 def cmd_profile(args):
@@ -248,7 +279,7 @@ def collect_extended_telemetry():
             tel["cpu_busy_pct"] = round(busy * 100, 1)
     # hwmon temps / fan (jupiter EC, k10temp, amdgpu)
     try:
-        for hw in pathlib.Path("/sys/class/hwmon").iterdir():
+        for hw in sysfs("class/hwmon").iterdir():
             name = read_text(hw / "name")
             if not name:
                 continue
@@ -340,9 +371,325 @@ def cmd_game_profile(args):
         print(json.dumps({"applied": args.appid, "profile": prof}, indent=2))
 
 
+# --- Project Velocity IV: battery telemetry + per-game session profiles --------
+# Honesty rules (see docs/moss/VELOCITY-IV.md):
+#   * every value is labeled "measured" / "unavailable" / "validation-required"
+#   * charge-limit is read-only and only reported when a documented sysfs
+#     interface exists; it is NEVER written by this tool
+#   * TDP writes stay gated on detected Deck hardware + root + ryzenadj;
+#     off-hardware the result is "capability-missing", never a pretend success
+
+# Per-game session profile presets. TDP stays inside Valve's 3-15 W stock
+# envelope; fps_limit is recorded in the session state and consumed by the
+# launcher (gamescope/MangoHud) — nord-velocity itself emits no FPS command
+# because there is no system-level FPS sysfs interface.
+GAME_PROFILES = {
+    "saver": {"ppd": "power-saver", "tdp_w": 7, "fps_limit": 40},
+    "balanced": {"ppd": "balanced", "tdp_w": 10, "fps_limit": 60},
+    "performance": {"ppd": "performance", "tdp_w": 15, "fps_limit": 60},
+}
+
+HISTORY_MAX_SAMPLES = 288  # ~24 h at one sample / 5 min
+
+
+def labeled(value, label, reason=None):
+    d = {"value": value, "label": label}
+    if reason:
+        d["reason"] = reason
+    return d
+
+
+def session_state_path():
+    return state_dir() / "velocity-session.json"
+
+
+def battery_history_path():
+    return state_dir() / "battery-history.jsonl"
+
+
+def battery_devices():
+    """Detected battery devices (type == Battery). Never assumed present."""
+    root = sysfs("class/power_supply")
+    devs = []
+    try:
+        for dev in sorted(root.iterdir()):
+            if read_text(dev / "type") == "Battery":
+                devs.append(dev)
+    except Exception:
+        pass
+    return devs
+
+
+def cmd_battery(record_history=True):
+    """Read-only battery report. Values are measured or unavailable — never 0."""
+    devs = battery_devices()
+    report = {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sysfs_root": SYSFS_ROOT,
+        "present": bool(devs),
+        "device": devs[0].name if devs else None,
+    }
+    unavailable = "no battery device in sysfs" if not devs else "sysfs attribute absent"
+    if not devs:
+        for key in ("status", "capacity_pct", "power_watts", "charge_now_uah",
+                    "charge_full_uah", "temperature_c", "cycle_count",
+                    "runtime_estimate_hours"):
+            report[key] = labeled(None, "unavailable", unavailable)
+        report["charge_limit_pct"] = labeled(
+            None, "validation-required",
+            "no documented charge-limit interface without battery hardware; "
+            "never written by this tool")
+        report["history"] = {"recorded": False, "samples": 0,
+                             "reason": "nothing to sample (no battery)"}
+        print(json.dumps(report, indent=2))
+        return report
+
+    dev = devs[0]
+    status = read_text(dev / "status") or None
+    capacity = read_int(dev / "capacity")
+
+    # Instantaneous power: power_now (uW) preferred; else current_now * voltage_now.
+    power_uw = read_int(dev / "power_now")
+    power_source = "power_now"
+    if power_uw is None:
+        cur_ua = read_int(dev / "current_now")
+        volt_uv = read_int(dev / "voltage_now")
+        if cur_ua is not None and volt_uv is not None:
+            power_uw = (cur_ua * volt_uv) // 1_000_000
+            power_source = "current_now*voltage_now"
+
+    charge_now = read_int(dev / "charge_now")
+    charge_full = read_int(dev / "charge_full")
+    energy_now = read_int(dev / "energy_now")
+    volt_uv = read_int(dev / "voltage_now")
+    temp_raw = read_int(dev / "temp")  # tenths of °C on most drivers
+    cycle_count = read_int(dev / "cycle_count")
+
+    # Charge limit: report ONLY when a documented sysfs interface exists
+    # (charge_control_end_threshold / charge_control_limit). Never written here.
+    cl_end = read_int(dev / "charge_control_end_threshold")
+    cl_lim = read_int(dev / "charge_control_limit")
+    if cl_end is not None:
+        charge_limit = labeled(cl_end, "measured")
+        charge_limit["interface"] = "charge_control_end_threshold"
+    elif cl_lim is not None:
+        charge_limit = labeled(cl_lim, "measured")
+        charge_limit["interface"] = "charge_control_limit"
+    else:
+        charge_limit = labeled(
+            None, "validation-required",
+            "no documented charge-limit sysfs interface on this device; "
+            "Deck EC charge limit requires hardware validation before use")
+
+    # Runtime estimate: only while discharging with a measured power draw.
+    runtime = labeled(None, "unavailable",
+                      "requires discharging state and measured power draw")
+    if status == "Discharging" and power_uw and power_uw > 0:
+        rem_uwh = energy_now
+        if rem_uwh is None and charge_now is not None and volt_uv is not None:
+            rem_uwh = (charge_now * volt_uv) // 1_000_000
+        if rem_uwh is not None:
+            runtime = labeled(round(rem_uwh / power_uw, 2),
+                              "estimated-from-measurements")
+            runtime["method"] = "remaining_energy / instantaneous_power"
+
+    report.update({
+        "status": labeled(status, "measured") if status else labeled(None, "unavailable", "sysfs attribute absent"),
+        "capacity_pct": labeled(capacity, "measured") if capacity is not None else labeled(None, "unavailable", "sysfs attribute absent"),
+        "power_watts": (labeled(round(power_uw / 1_000_000, 2), "measured")
+                        if power_uw is not None else labeled(None, "unavailable", "sysfs attribute absent")),
+        "charge_now_uah": labeled(charge_now, "measured") if charge_now is not None else labeled(None, "unavailable", "sysfs attribute absent"),
+        "charge_full_uah": labeled(charge_full, "measured") if charge_full is not None else labeled(None, "unavailable", "sysfs attribute absent"),
+        "temperature_c": (labeled(round(temp_raw / 10, 1), "measured")
+                          if temp_raw is not None else labeled(None, "unavailable", "sysfs attribute absent")),
+        "cycle_count": labeled(cycle_count, "measured") if cycle_count is not None else labeled(None, "unavailable", "sysfs attribute absent"),
+        "charge_limit_pct": charge_limit,
+        "runtime_estimate_hours": runtime,
+    })
+    if power_uw is not None:
+        report["power_watts"]["source"] = power_source
+
+    hist = {"recorded": False, "samples": 0}
+    if record_history:
+        sample = {"ts": report["timestamp_utc"],
+                  "capacity_pct": capacity,
+                  "power_watts": round(power_uw / 1_000_000, 2) if power_uw is not None else None,
+                  "status": status}
+        try:
+            hp = battery_history_path()
+            lines = hp.read_text(encoding="utf-8").splitlines() if hp.exists() else []
+            lines.append(json.dumps(sample))
+            lines = lines[-HISTORY_MAX_SAMPLES:]
+            hp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            hist = {"recorded": True, "samples": len(lines), "file": str(hp)}
+        except OSError as e:
+            hist = {"recorded": False, "samples": 0, "reason": f"history write failed: {e}"}
+    report["history"] = hist
+    print(json.dumps(report, indent=2))
+    return report
+
+
+def _emit_tdp(tdp_w, is_deck, applied, skipped, commands):
+    """Emit ryzenadj TDP write only on gated hardware; else capability-missing."""
+    tdp = min(15, max(3, int(tdp_w)))
+    if not is_deck:
+        skipped.append("ryzenadj TDP: capability-missing (not a detected Steam Deck)")
+        commands.append({"cmd": None, "reason": "capability-missing",
+                         "detail": "TDP write refused: no Valve Jupiter/Galileo DMI match"})
+        return
+    if os.geteuid() != 0:
+        skipped.append("ryzenadj TDP: capability-missing (requires root)")
+        commands.append({"cmd": None, "reason": "capability-missing",
+                         "detail": "TDP write refused: caller is not root"})
+        return
+    if not shutil.which("ryzenadj"):
+        skipped.append("ryzenadj TDP: capability-missing (ryzenadj not installed)")
+        commands.append({"cmd": None, "reason": "capability-missing",
+                         "detail": "TDP write refused: ryzenadj not installed"})
+        return
+    mw = tdp * 1000
+    cmd = ["ryzenadj", f"--stapm-limit={mw}", f"--fast-limit={mw}", f"--slow-limit={mw}"]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    commands.append({"cmd": cmd, "rc": r.returncode})
+    (applied if r.returncode == 0 else skipped).append(
+        f"ryzenadj {tdp} W" + ("" if r.returncode == 0 else f" (rc={r.returncode})"))
+
+
+def _emit_ppd(ppd, applied, skipped, commands):
+    if not shutil.which("powerprofilesctl"):
+        skipped.append("powerprofilesctl not found")
+        commands.append({"cmd": None, "reason": "capability-missing",
+                         "detail": "powerprofilesctl not installed"})
+        return
+    cmd = ["powerprofilesctl", "set", ppd]
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    commands.append({"cmd": cmd, "rc": r.returncode})
+    (applied if r.returncode == 0 else skipped).append(
+        f"powerprofilesctl set {ppd}" + ("" if r.returncode == 0 else f" (rc={r.returncode})"))
+
+
+def cmd_profile_apply(args):
+    """Apply a per-game session profile; capture previous settings for restore."""
+    sess_p = session_state_path()
+    if sess_p.exists():
+        print(json.dumps({
+            "applied": False,
+            "reason": "a session is already active; run 'nord-velocity profile restore' first",
+            "active_session": json.loads(sess_p.read_text(encoding="utf-8")),
+        }, indent=2))
+        sys.exit(1)
+
+    is_deck, desc = detect_hardware()
+    game, name = args.game, args.name
+    if name == "custom":
+        custom = load_profiles().get(game)
+        if not custom:
+            print(json.dumps({"applied": False,
+                              "reason": f"no custom profile for game '{game}'; "
+                                        "set one with 'game-profile set' first"}, indent=2))
+            sys.exit(1)
+        prof = {"ppd": custom["power_profile"], "tdp_w": custom["tdp_w"],
+                "fps_limit": custom["fps_cap"], "source": "game-profile custom"}
+    else:
+        prof = dict(GAME_PROFILES[name])
+        prof["source"] = "preset"
+
+    # Capture previous state BEFORE changing anything (restore-on-exit).
+    prev_ppd = cmd_out(["powerprofilesctl", "get"]) if shutil.which("powerprofilesctl") else None
+    prev_state_path = profile_state_path()
+    prev_tdp_w = None
+    if prev_state_path.exists():
+        try:
+            prev_tdp_w = json.loads(prev_state_path.read_text(encoding="utf-8")).get("tdp_w")
+        except Exception:
+            prev_tdp_w = None
+
+    applied, skipped, commands = [], [], []
+    _emit_ppd(prof["ppd"], applied, skipped, commands)
+    _emit_tdp(prof["tdp_w"], is_deck, applied, skipped, commands)
+
+    session = {
+        "game": game,
+        "profile": name,
+        "profile_def": prof,
+        "hardware_detected": desc,
+        "steam_deck": is_deck,
+        "applied_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "applied": applied,
+        "skipped": skipped,
+        "commands": commands,
+        "previous": {
+            "ppd": prev_ppd,          # None = not captured (tool absent)
+            "tdp_w": prev_tdp_w,      # None = unknown (never fabricated)
+        },
+        "fps_limit": {
+            "value": prof["fps_limit"],
+            "label": "recorded",
+            "note": "no system-level FPS interface; consumed by the launcher "
+                    "(gamescope/MangoHud) at game start",
+        },
+        "tdp_status": ("applied" if any(s.startswith("ryzenadj") for s in applied)
+                       else "capability-missing"),
+    }
+    try:
+        sess_p.write_text(json.dumps(session, indent=2), encoding="utf-8")
+    except OSError:
+        session["state_warning"] = "session state persist failed; restore will not be possible"
+    session["success"] = bool(applied)
+    session["session_file"] = str(sess_p)
+    print(json.dumps(session, indent=2))
+
+
+def cmd_profile_restore():
+    """Restore the settings captured by `profile apply` (restore-on-exit)."""
+    sess_p = session_state_path()
+    if not sess_p.exists():
+        print(json.dumps({"restored": False,
+                          "reason": "no active session (nothing to restore)"}, indent=2))
+        sys.exit(1)
+    try:
+        session = json.loads(sess_p.read_text(encoding="utf-8"))
+    except Exception:
+        print(json.dumps({"restored": False,
+                          "reason": "session file unreadable; refusing to guess"}, indent=2))
+        sys.exit(1)
+
+    is_deck, desc = detect_hardware()
+    prev = session.get("previous", {})
+    restored, skipped, commands = [], [], []
+
+    if prev.get("ppd"):
+        _emit_ppd(prev["ppd"], restored, skipped, commands)
+    else:
+        skipped.append("previous power-profiles-daemon state not captured; not restored")
+
+    if prev.get("tdp_w") is not None:
+        _emit_tdp(prev["tdp_w"], is_deck, restored, skipped, commands)
+    else:
+        skipped.append("previous TDP unknown (was not set by nord-velocity); "
+                       "not restored — no fabricated values")
+
+    out = {
+        "restored": bool(restored),
+        "hardware_detected": desc,
+        "steam_deck": is_deck,
+        "restored_items": restored,
+        "skipped": skipped,
+        "commands": commands,
+        "session_cleared": True,
+        "restored_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    try:
+        sess_p.unlink()
+    except OSError:
+        out["session_cleared"] = False
+        out["warning"] = "session file could not be removed"
+    print(json.dumps(out, indent=2))
+
+
 def wallpaper_guard_tick():
-    status = read_text("/sys/class/power_supply/BAT1/status")
-    cap_raw = read_text("/sys/class/power_supply/BAT1/capacity")
+    status = read_text(sysfs("class/power_supply/BAT1/status"))
+    cap_raw = read_text(sysfs("class/power_supply/BAT1/capacity"))
     cap = int(cap_raw) if cap_raw.isdigit() else 100
     on_battery = status == "Discharging"
     should_pause = on_battery and cap <= 80
@@ -380,9 +727,20 @@ def main():
     p_wg.add_argument("--once", action="store_true")
 
     p_prof = sub.add_parser("profile")
-    p_prof.add_argument("p_action",
-                        choices=["list", "current", "battery-saver", "balanced",
-                                 "performance", "docked"])
+    prof_sub = p_prof.add_subparsers(dest="p_action", required=True)
+    prof_sub.add_parser("list")
+    prof_sub.add_parser("current")
+    for _name in PROFILES:
+        prof_sub.add_parser(_name)
+    prof_apply = prof_sub.add_parser("apply")
+    prof_apply.add_argument("game")
+    prof_apply.add_argument("name",
+                            choices=["saver", "balanced", "performance", "custom"])
+    prof_sub.add_parser("restore")
+
+    p_bat = sub.add_parser("battery")
+    p_bat.add_argument("--no-history", action="store_true",
+                       help="do not append a sample to the history file")
 
     sub.add_parser("boot-audit")
 
@@ -395,7 +753,14 @@ def main():
     elif args.cmd == "game-profile":
         cmd_game_profile(args)
     elif args.cmd == "profile":
-        cmd_profile(args)
+        if args.p_action == "apply":
+            cmd_profile_apply(args)
+        elif args.p_action == "restore":
+            cmd_profile_restore()
+        else:
+            cmd_profile(args)
+    elif args.cmd == "battery":
+        cmd_battery(record_history=not args.no_history)
     elif args.cmd == "boot-audit":
         cmd_boot_audit()
     elif args.cmd == "wallpaper-guard":
