@@ -86,6 +86,61 @@ restore_esp_backup() {
   esp_mnt="$(mktemp -d /tmp/nord-esp.XXXXXX)"
   trap 'umount "${esp_mnt}" 2>/dev/null || true; rmdir "${esp_mnt}" 2>/dev/null || true' RETURN
   mount "${esp_dev}" "${esp_mnt}"
+  # Crucible IV #37: never silently rewind an on-ESP file that is NEWER than
+  # the backup (ABORT. PRESERVE. REPORT.). Also reject dangerous archive
+  # members. Explicit override: NORD_RECOVERY_FORCE=1.
+  local conflicts
+  conflicts="$(python3 - "${backup_archive}" "${esp_mnt}" <<'PYSCAN' 2>/dev/null
+import datetime, pathlib, shlex, subprocess, sys
+archive, dest_root = sys.argv[1], pathlib.Path(sys.argv[2])
+res = subprocess.run(["tar", "--zstd", "--quoting-style=shell", "--full-time", "-tvf", archive],
+                     capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"DANGEROUS:listing-failed")
+    sys.exit(0)
+import re as _re
+bad = []
+for line in res.stdout.splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    parts = shlex.split(line)
+    if len(parts) < 5:
+        print(f"DANGEROUS:unparseable:{line[:60]}")
+        sys.exit(0)
+    perms, name = parts[0], parts[-1]
+    if not perms.startswith("-"):
+        continue
+    di = next((i for i, t in enumerate(parts) if _re.match(r"^\d{4}-\d{2}-\d{2}$", t)), None)
+    if di is None:
+        print(f"DANGEROUS:unparseable:{line[:60]}")
+        sys.exit(0)
+    date_s, time_s = parts[di], parts[di + 1]
+    norm = pathlib.PurePosixPath(name.lstrip("./"))
+    if norm.is_absolute() or ".." in norm.parts:
+        print(f"DANGEROUS:{name}")
+        sys.exit(0)
+    # Volatile machine-generated ESP files change every boot; not user data.
+    if str(norm) in ("loader/random-seed",):
+        continue
+    mtime = datetime.datetime.strptime(date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
+    dest = dest_root / str(norm)
+    # Whole-second comparison (tar listings truncate sub-second precision).
+    if dest.is_symlink() or (dest.is_file() and int(dest.stat().st_mtime) > int(mtime)):
+        bad.append(str(norm))
+print("\n".join(bad))
+PYSCAN
+)"
+  if [[ "${conflicts}" == DANGEROUS:* ]]; then
+    red "Refusing ESP archive with dangerous path: ${conflicts#DANGEROUS:}"
+    return 1
+  fi
+  if [[ -n "${conflicts}" && "${NORD_RECOVERY_FORCE:-0}" != "1" ]]; then
+    red "Refusing ESP restore: on-ESP file(s) newer than the backup (preserved):"
+    while IFS= read -r c; do [[ -n "${c}" ]] && printf '  %s\n' "${c}"; done <<<"${conflicts}"
+    yellow "Re-run with NORD_RECOVERY_FORCE=1 to overwrite explicitly."
+    return 1
+  fi
   tar --zstd -xpf "${backup_archive}" -C "${esp_mnt}"
   sync
   green "ESP restored from ${backup_archive}."

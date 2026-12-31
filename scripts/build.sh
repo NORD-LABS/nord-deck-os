@@ -173,14 +173,41 @@ if [[ -d "${CACHE_SRC}" ]]; then
     mapfile -t want_pkgs < <(grep -vE '^\s*(#|$)' "${REPO_DIR}/profile/packages-target.x86_64")
     missing_pkgs=()
     for p in "${want_pkgs[@]}"; do
-      compgen -G "${CACHE_DST}/${p}-*.pkg.tar.zst" > /dev/null || \
-        compgen -G "${CACHE_DST}/${p}-*.pkg.tar.xz" > /dev/null || missing_pkgs+=("${p}")
+      # Package files are name-VER-REL-arch.pkg.tar.* — VERSION starts with a
+      # digit, so require it: 'omarchy' must not be satisfied by
+      # 'omarchy-keyring-*' nor 'base' by 'base-devel-*' (MOSS 2026-12-31).
+      compgen -G "${CACHE_DST}/${p}-[0-9]*.pkg.tar.zst" > /dev/null || \
+        compgen -G "${CACHE_DST}/${p}-[0-9]*.pkg.tar.xz" > /dev/null || missing_pkgs+=("${p}")
     done
     if (( ${#missing_pkgs[@]} > 0 )); then
       echo "Downloading ${#missing_pkgs[@]} missing offline packages: ${missing_pkgs[*]}"
       sed "s|@NORD_LOCAL_REPO@|${REPO_DIR}/local-repo|g" "${REPO_DIR}/profile/pacman.conf" > "${CACHE_DST}/sw.conf"
+      # The [nord-offline] repo is the artifact we are BUILDING here — it has
+      # no DB yet and its placeholder URL breaks the sync. Download sources
+      # never need it; strip the section from sw.conf.
+      sed -i '/^\[nord-offline\]$/,/^$/d' "${CACHE_DST}/sw.conf"
+      # MOSS fix (2026-12-31): pacman -Sw needs the repo DBs synced FIRST
+      # ("database file for 'multilib'/'nord-local' does not exist" -> every
+      # target not found), and a dev build must not demand a signed
+      # nord-local DB (unsigned by definition in --dev-unsigned).
+      if (( DEV_UNSIGNED )); then
+        sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "${CACHE_DST}/sw.conf"
+      fi
+      pacman -Sy --config "${CACHE_DST}/sw.conf"
       pacman -Sw --noconfirm --config "${CACHE_DST}/sw.conf" --cachedir "${CACHE_DST}" "${missing_pkgs[@]}"
       rm -f "${CACHE_DST}/sw.conf"
+      # MOSS fix (2026-12-31): the freshly downloaded packages were cached but
+      # never added to the offline repo DB — nord-install's offline pacstrap
+      # then failed "target not found" for every one of them. Rebuild the
+      # package list from disk so the DB covers EVERYTHING in the cache.
+      shopt -s nullglob
+      pkgs=()
+      staged=0
+      for f in "${CACHE_DST}"/*.pkg.tar.zst "${CACHE_DST}"/*.pkg.tar.xz; do
+        [[ "${f}" == *.sig ]] && continue
+        pkgs+=("$(basename "${f}")")
+        staged=$((staged + 1))
+      done
     fi
   fi
   if (( staged > 0 )); then
@@ -196,6 +223,21 @@ sed -e "/^\\[options\\]$/a GPGDir = $keys" \
 
 if (( DEV_UNSIGNED )); then
   sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
+  # Dev ISO: the staged offline repo also carries locally-built AUR packages
+  # whose .sig comes from a local "Unknown Packager" key that is not in any
+  # keyring — pacstrap dies on it ("required key missing"). A dev-unsigned
+  # ISO accepts them explicitly (documented dev artifact only).
+  sed -i 's|^SigLevel = Optional$|SigLevel = Optional TrustAll|g' "$tmp/pacman.conf"
+  # The LIVE image's own pacman.conf (used by nord-install's pacstrap and
+  # copied to the installed system) also requires a signed nord-local DB,
+  # which a dev build does not have. Patch it in place for the duration of
+  # the build and restore it afterwards (tracked file, never committed).
+  NORD_IMG_CONF="${PROFILE}/airootfs/usr/share/nord/pacman.conf"
+  if [[ -f "${NORD_IMG_CONF}" ]]; then
+    cp -a "${NORD_IMG_CONF}" "${NORD_IMG_CONF}.moss-bak"
+    trap 'mv -f "${NORD_IMG_CONF}.moss-bak" "${NORD_IMG_CONF}" 2>/dev/null || true' EXIT
+    sed -i 's|SigLevel = Required DatabaseRequired|SigLevel = Optional TrustAll|g' "${NORD_IMG_CONF}"
+  fi
 fi
 
 mkarchiso -v -C "$tmp/pacman.conf" -w "${WORK}" -o "${OUT}" "${PROFILE}"

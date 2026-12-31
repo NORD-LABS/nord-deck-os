@@ -11,6 +11,7 @@ aur-builds/*/*/pkg/
 aur-builds/*/*/src/
 aur-builds/*/*.pkg.tar.*
 aur-builds/*/*-debug-*.pkg.tar.*
+dist-pkgs/
 
 # Runtime state & encrypted key backups (never commit secrets)
 usb-exclude.list.local
@@ -32,3 +33,6 @@ profile/airootfs/opt/pkg-cache/
 
 __pycache__/
 *.pyc
+
+# Crucible IV run artifacts (logs + JSON summaries are regenerated)
+tests/crucible4/results/
