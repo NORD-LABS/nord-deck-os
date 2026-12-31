@@ -179,6 +179,10 @@ if [[ -d "${CACHE_SRC}" ]]; then
     if (( ${#missing_pkgs[@]} > 0 )); then
       echo "Downloading ${#missing_pkgs[@]} missing offline packages: ${missing_pkgs[*]}"
       sed "s|@NORD_LOCAL_REPO@|${REPO_DIR}/local-repo|g" "${REPO_DIR}/profile/pacman.conf" > "${CACHE_DST}/sw.conf"
+      # The [nord-offline] repo is the artifact we are BUILDING here — it has
+      # no DB yet and its placeholder URL breaks the sync. Download sources
+      # never need it; strip the section from sw.conf.
+      sed -i '/^\[nord-offline\]$/,/^$/d' "${CACHE_DST}/sw.conf"
       # MOSS fix (2026-12-31): pacman -Sw needs the repo DBs synced FIRST
       # ("database file for 'multilib'/'nord-local' does not exist" -> every
       # target not found), and a dev build must not demand a signed
