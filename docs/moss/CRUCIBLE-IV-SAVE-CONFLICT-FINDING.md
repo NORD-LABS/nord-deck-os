@@ -1,8 +1,14 @@
 # CRUCIBLE IV FINDING — scenario 37: ESP restore silently rewinds NEWER on-ESP files
 
-Status: **OPEN — real defect, test kept RED** (PHOENIX-SAFETY-MODEL M6:
-assertions are never weakened to go green; the daemon is intentionally NOT
-fixed by the scenario that found this).
+Status: **FIXED 2026-12-30/31** (phoenix e2a92a9 + cfe33ee + a7f411b):
+pre-extraction conflict scan via the tar binary (`--quoting-style=shell
+--full-time`, whole-second mtime comparison). USER-driven rollback REFUSES
+newer-file conflicts with a typed error naming the paths; RECOVERY-driven
+rollback (tx_journal present — the newer files are the failed transaction's
+own output, Aegis T16/T17) proceeds but JOURNALS every overwritten path
+(`esp_overwritten_newer`, never silent). nord-recovery gained the same
+scan (NORD_RECOVERY_FORCE=1 explicit override). Scenario 37 GREEN; 36/38/
+39/40 + full matrix 17/17 re-verified. Original finding kept for the record.
 
 Found: 2026-12-30, branch `moss/crucible-iv`,
 test `tests/crucible4/37-save-conflict.sh` (sandboxed, deterministic).
