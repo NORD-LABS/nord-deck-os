@@ -902,26 +902,51 @@ def esp_restore_conflicts(esp_file, boot_dir):
     than the archive member, or a symlink in the way). Also rejects
     dangerous archive members (absolute paths, '..') — defense in depth on
     top of the SHA-256 integrity check. Empty list = safe to extract.
+
+    Listing goes through the tar BINARY (machine-robust shell quoting) —
+    python's tarfile cannot read zstd on interpreters without
+    compression.zstd (Aegis T16 regression, 2026-12-30).
     """
-    import tarfile
+    import shlex
+    # --full-time: fixed seconds-bearing timestamps (default -tv prints
+    # "HH:MM" without seconds for recent files — Aegis T16 regression).
+    res = run_cmd(["tar", "--zstd", "--quoting-style=shell", "--full-time", "-tvf", str(esp_file)])
+    if res.returncode != 0:
+        raise RuntimeError(f"ESP archive listing failed: {res.stderr.strip()}")
     conflicts = []
-    try:
-        tf = tarfile.open(str(esp_file), "r:zstd")
-    except tarfile.ReadError:
-        tf = tarfile.open(str(esp_file), "r:*")
-    with tf:
-        for member in tf:
-            name = member.name
-            norm = pathlib.PurePosixPath(name.lstrip("./"))
-            if norm.is_absolute() or ".." in norm.parts:
-                raise RuntimeError(f"Dangerous path in ESP archive: {name}")
-            if not member.isfile():
-                continue
-            dest = pathlib.Path(boot_dir) / str(norm)
-            if dest.is_symlink():
-                conflicts.append(f"{norm} (symlink in the way)")
-            elif dest.is_file() and dest.stat().st_mtime > member.mtime:
-                conflicts.append(f"{norm} (on-disk newer than backup)")
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parts = shlex.split(line)
+        except ValueError:
+            raise RuntimeError(f"Unparseable ESP archive listing line: {line!r}")
+        # GNU tar -tv --full-time: perms owner size date time [tz] name —
+        # tz/fraction vary by tar build, so only the date+time tokens are
+        # located by regex and the name is the LAST token. Non-regular
+        # entries are skipped BEFORE any strict parsing.
+        if len(parts) < 5:
+            raise RuntimeError(f"Unparseable ESP archive listing line: {line!r}")
+        perms, name = parts[0], parts[-1]
+        if not perms.startswith("-"):
+            continue  # regular files only
+        try:
+            di = next(i for i, t in enumerate(parts)
+                      if re.match(r"^\d{4}-\d{2}-\d{2}$", t))
+            date_s, time_s = parts[di], parts[di + 1]
+            member_mtime = datetime.datetime.strptime(
+                date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
+        except (StopIteration, ValueError, IndexError):
+            raise RuntimeError(f"Unparseable timestamp in ESP archive listing: {line!r}")
+        norm = pathlib.PurePosixPath(name.lstrip("./"))
+        if norm.is_absolute() or ".." in norm.parts:
+            raise RuntimeError(f"Dangerous path in ESP archive: {name}")
+        dest = pathlib.Path(boot_dir) / str(norm)
+        if dest.is_symlink():
+            conflicts.append(f"{norm} (symlink in the way)")
+        elif dest.is_file() and dest.stat().st_mtime > member_mtime:
+            conflicts.append(f"{norm} (on-disk newer than backup)")
     return conflicts
 
 
@@ -939,10 +964,15 @@ def _execute_rollback_unlocked(target, tx_journal=None):
     if not esp_file:
         raise RuntimeError(f"Refusing rollback: mandatory ESP backup missing for '{target['id']}'")
     esp_sha = verify_esp_archive(esp_file)
-    # Crucible IV #37: never silently rewind newer on-ESP files (ABORT.
-    # PRESERVE. REPORT.). Explicit override only via the rollback request.
+    # Crucible IV #37: never SILENTLY rewind newer on-ESP files (ABORT.
+    # PRESERVE. REPORT.). Two rollback classes (Aegis T16/T17 vs scenario 37):
+    #  - RECOVERY-driven (tx_journal present): the newer ESP files are the
+    #    failed transaction's own output — overwriting them IS the rollback.
+    #    Proceed, but journal every overwritten path (never silent).
+    #  - USER-driven (no journal): provenance of the newer files is unknown —
+    #    refuse unless the caller explicitly allows overwriting.
     conflicts = esp_restore_conflicts(esp_file, BOOT_DIR)
-    if conflicts and not target.get("allow_esp_overwrite_newer"):
+    if conflicts and tx_journal is None and not target.get("allow_esp_overwrite_newer"):
         raise RuntimeError(
             f"Refusing ESP restore: {len(conflicts)} on-ESP file(s) are newer than the backup "
             f"({'; '.join(conflicts[:5])}). Preserving them; re-run with an explicit override to overwrite.")
@@ -957,6 +987,9 @@ def _execute_rollback_unlocked(target, tx_journal=None):
         "esp_backup": esp_file,
         "esp_sha256": esp_sha,
     }
+    if conflicts:
+        j["esp_overwritten_newer"] = conflicts
+        log_event("warn", "esp_restore_overwrote_newer_files", {"count": len(conflicts), "paths": conflicts[:20]})
     j["phase"] = "ROLLING_BACK"
     j["last_verified_step"] = "esp_backup_verified"
     write_tx_journal(j)
