@@ -122,7 +122,8 @@ for line in res.stdout.splitlines():
         sys.exit(0)
     mtime = datetime.datetime.strptime(date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
     dest = dest_root / str(norm)
-    if dest.is_symlink() or (dest.is_file() and dest.stat().st_mtime > mtime):
+    # Whole-second comparison (tar listings truncate sub-second precision).
+    if dest.is_symlink() or (dest.is_file() and int(dest.stat().st_mtime) > int(mtime)):
         bad.append(str(norm))
 print("\n".join(bad))
 PYSCAN

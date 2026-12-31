@@ -945,7 +945,10 @@ def esp_restore_conflicts(esp_file, boot_dir):
         dest = pathlib.Path(boot_dir) / str(norm)
         if dest.is_symlink():
             conflicts.append(f"{norm} (symlink in the way)")
-        elif dest.is_file() and dest.stat().st_mtime > member_mtime:
+        elif dest.is_file() and int(dest.stat().st_mtime) > int(member_mtime):
+            # Whole-second comparison: tar listings carry whole-second
+            # mtimes, so a sub-second gap is listing truncation, not a
+            # newer file (scenario 38 false positive, 2026-12-31).
             conflicts.append(f"{norm} (on-disk newer than backup)")
     return conflicts
 
