@@ -120,6 +120,9 @@ for line in res.stdout.splitlines():
     if norm.is_absolute() or ".." in norm.parts:
         print(f"DANGEROUS:{name}")
         sys.exit(0)
+    # Volatile machine-generated ESP files change every boot; not user data.
+    if str(norm) in ("loader/random-seed",):
+        continue
     mtime = datetime.datetime.strptime(date_s + " " + time_s.split(".")[0], "%Y-%m-%d %H:%M:%S").timestamp()
     dest = dest_root / str(norm)
     # Whole-second comparison (tar listings truncate sub-second precision).
