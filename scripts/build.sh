@@ -193,6 +193,18 @@ if [[ -d "${CACHE_SRC}" ]]; then
       pacman -Sy --config "${CACHE_DST}/sw.conf"
       pacman -Sw --noconfirm --config "${CACHE_DST}/sw.conf" --cachedir "${CACHE_DST}" "${missing_pkgs[@]}"
       rm -f "${CACHE_DST}/sw.conf"
+      # MOSS fix (2026-12-31): the freshly downloaded packages were cached but
+      # never added to the offline repo DB — nord-install's offline pacstrap
+      # then failed "target not found" for every one of them. Rebuild the
+      # package list from disk so the DB covers EVERYTHING in the cache.
+      shopt -s nullglob
+      pkgs=()
+      staged=0
+      for f in "${CACHE_DST}"/*.pkg.tar.zst "${CACHE_DST}"/*.pkg.tar.xz; do
+        [[ "${f}" == *.sig ]] && continue
+        pkgs+=("$(basename "${f}")")
+        staged=$((staged + 1))
+      done
     fi
   fi
   if (( staged > 0 )); then
