@@ -1,0 +1,16 @@
+# Maintainer: NØRD LABS <https://github.com/NORD-LABS/nord-deck-os>
+pkgname=nord-field
+pkgver=0.5.0alpha1
+pkgrel=1
+pkgdesc="NØRD Field local-only audio signal analysis (oscilloscope/FFT backend; no RF TX, no SDR, authorized local capture only)"
+arch=('any')
+url="https://github.com/NORD-LABS/nord-deck-os"
+license=('GPL-3.0-or-later')
+depends=('python')
+optdepends=('pipewire: live audio capture and device/diagnostics via pw-record, pactl, pw-cli')
+source=()
+
+package() {
+  local root="${NORD_SRC_ROOT:-${startdir}/../..}/profile/airootfs"
+  install -Dm0755 "${root}/usr/local/bin/nord-field" "${pkgdir}/usr/local/bin/nord-field"
+}
