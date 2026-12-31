@@ -173,8 +173,11 @@ if [[ -d "${CACHE_SRC}" ]]; then
     mapfile -t want_pkgs < <(grep -vE '^\s*(#|$)' "${REPO_DIR}/profile/packages-target.x86_64")
     missing_pkgs=()
     for p in "${want_pkgs[@]}"; do
-      compgen -G "${CACHE_DST}/${p}-*.pkg.tar.zst" > /dev/null || \
-        compgen -G "${CACHE_DST}/${p}-*.pkg.tar.xz" > /dev/null || missing_pkgs+=("${p}")
+      # Package files are name-VER-REL-arch.pkg.tar.* — VERSION starts with a
+      # digit, so require it: 'omarchy' must not be satisfied by
+      # 'omarchy-keyring-*' nor 'base' by 'base-devel-*' (MOSS 2026-12-31).
+      compgen -G "${CACHE_DST}/${p}-[0-9]*.pkg.tar.zst" > /dev/null || \
+        compgen -G "${CACHE_DST}/${p}-[0-9]*.pkg.tar.xz" > /dev/null || missing_pkgs+=("${p}")
     done
     if (( ${#missing_pkgs[@]} > 0 )); then
       echo "Downloading ${#missing_pkgs[@]} missing offline packages: ${missing_pkgs[*]}"
